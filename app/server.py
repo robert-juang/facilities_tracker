@@ -453,6 +453,28 @@ def _prefixed_columns(df: pd.DataFrame, prefix: str, exclude: set[str]) -> pd.Da
     return renamed
 
 
+def _valid_join_value(value: Any) -> bool:
+    cleaned = str(value).strip().lower()
+    return cleaned not in {"", "none", "nan", "nat"}
+
+
+def _deduplicate_lookup_rows(df: pd.DataFrame, join_columns: list[str], source_name: str) -> pd.DataFrame:
+    if df.empty:
+        return df
+
+    prepared = df.copy()
+    valid_mask = pd.Series(True, index=prepared.index)
+    for column in join_columns:
+        valid_mask &= prepared[column].map(_valid_join_value)
+
+    before = len(prepared)
+    prepared = prepared.loc[valid_mask].drop_duplicates(subset=join_columns, keep="first")
+    dropped = before - len(prepared)
+    if dropped:
+        logger.info("lookup_rows_deduplicated source=%s join_columns=%s dropped=%s", source_name, join_columns, dropped)
+    return prepared
+
+
 def _unique_candidates(candidates: tuple[str, ...]) -> tuple[str, ...]:
     seen: set[str] = set()
     unique: list[str] = []
@@ -522,6 +544,7 @@ def _enrich_with_pincode(facilities: pd.DataFrame, pincode: pd.DataFrame) -> pd.
     right = pincode.copy()
     left["_join_pincode"] = left[facility_pin_column].astype(str).str.strip()
     right["_join_pincode"] = right[pincode_column].astype(str).str.strip()
+    right = _deduplicate_lookup_rows(right, ["_join_pincode"], PINCODE_TABLE)
     right = _prefixed_columns(right, "pincode", {"_join_pincode"})
     return left.merge(right, on="_join_pincode", how="left").drop(columns=["_join_pincode"], errors="ignore")
 
@@ -559,6 +582,7 @@ def _enrich_with_nfhs(facilities: pd.DataFrame, nfhs: pd.DataFrame) -> pd.DataFr
         right["_join_state"] = right[nfhs_state_column].astype(str).str.lower().str.strip()
         join_columns.append("_join_state")
 
+    right = _deduplicate_lookup_rows(right, join_columns, NFHS_TABLE)
     right = _prefixed_columns(right, "nfhs", set(join_columns))
     return left.merge(right, on=join_columns, how="left").drop(columns=join_columns, errors="ignore")
 
@@ -581,6 +605,22 @@ def _source_search_text(record: dict[str, Any]) -> str:
         if cleaned is not None:
             values.append(str(cleaned))
     return " ".join(values)
+
+
+def _deduplicate_output_rows(trust_df: pd.DataFrame, evidence_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    trust_before = len(trust_df)
+    evidence_before = len(evidence_df)
+
+    if not trust_df.empty:
+        trust_df = trust_df.drop_duplicates(subset=["unique_id", "capability"], keep="first").reset_index(drop=True)
+    if not evidence_df.empty:
+        evidence_df = evidence_df.drop_duplicates(subset=EVIDENCE_COLUMNS, keep="first").reset_index(drop=True)
+
+    dropped_trust = trust_before - len(trust_df)
+    dropped_evidence = evidence_before - len(evidence_df)
+    if dropped_trust or dropped_evidence:
+        logger.info("output_rows_deduplicated trust_rows=%s evidence_rows=%s", dropped_trust, dropped_evidence)
+    return trust_df, evidence_df
 
 
 def _build_trust_from_facilities(facilities: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -637,7 +677,10 @@ def _build_trust_from_facilities(facilities: pd.DataFrame) -> tuple[pd.DataFrame
                 }
             )
 
-    return pd.DataFrame(trust_rows, columns=TRUST_COLUMNS), pd.DataFrame(evidence_rows, columns=EVIDENCE_COLUMNS)
+    return _deduplicate_output_rows(
+        pd.DataFrame(trust_rows, columns=TRUST_COLUMNS),
+        pd.DataFrame(evidence_rows, columns=EVIDENCE_COLUMNS),
+    )
 
 
 def _load_unity_catalog_sources() -> tuple[pd.DataFrame, pd.DataFrame]:

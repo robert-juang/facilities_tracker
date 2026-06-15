@@ -93,6 +93,29 @@ function rowRisk(row: TrustRow): number {
   return SIGNAL_ORDER[displayTrustSignal(row)] ?? 4;
 }
 
+function rowKey(row: TrustRow): string {
+  const facilityId = row.unique_id || `${row.name || "unknown"}-${row.address_city || ""}-${row.address_zipOrPostcode || ""}`;
+  return `${facilityId}::${row.capability}`;
+}
+
+function betterTrustRow(left: TrustRow, right: TrustRow): TrustRow {
+  const scoreDiff = cappedScore(right.score) - cappedScore(left.score);
+  const evidenceDiff = Number(right.evidence_count || 0) - Number(left.evidence_count || 0);
+  const selected = scoreDiff > 0 || (scoreDiff === 0 && evidenceDiff > 0) ? right : left;
+  const searchText = Array.from(new Set([left.search_text, right.search_text].filter(Boolean))).join(" ");
+  return { ...selected, search_text: searchText || selected.search_text };
+}
+
+function dedupeTrustRows(data: TrustRow[]): TrustRow[] {
+  const byKey = new Map<string, TrustRow>();
+  for (const row of data) {
+    const key = rowKey(row);
+    const current = byKey.get(key);
+    byKey.set(key, current ? betterTrustRow(current, row) : row);
+  }
+  return Array.from(byKey.values());
+}
+
 function ThemeIcon({ theme }: { theme: Theme }) {
   if (theme === "dark") {
     return (
@@ -206,9 +229,10 @@ function App() {
     fetchJson<TrustRow[]>("/api/trust")
       .then((data: TrustRow[]) => {
         if (cancelled) return;
-        const prepared = data.map((row) => ({ ...row, score: cappedScore(row.score) }));
+        const prepared = dedupeTrustRows(data.map((row) => ({ ...row, score: cappedScore(row.score) })));
         console.info("[Facility Trust Desk] trust_rows_loaded", {
           rows: prepared.length,
+          rawRows: data.length,
           facilities: new Set(prepared.map((row) => row.unique_id || `${row.name}-${row.address_city}`)).size,
           sample: prepared.slice(0, 3)
         });

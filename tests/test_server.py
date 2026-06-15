@@ -209,6 +209,61 @@ def test_sql_query_path_is_used_when_configured(monkeypatch):
     assert trust_df.loc[trust_df["capability"] == "icu", "score"].iloc[0] == 3
 
 
+def test_unity_catalog_lookup_joins_do_not_duplicate_capability_rows(monkeypatch):
+    def fake_query(sql_text: str) -> pd.DataFrame:
+        if sql_text.startswith("DESCRIBE TABLE") and "facilities" in sql_text:
+            return pd.DataFrame(
+                {
+                    "col_name": [
+                        "unique_id",
+                        "name",
+                        "address_stateOrRegion",
+                        "address_zipOrPostcode",
+                        "equipment",
+                    ]
+                }
+            )
+        if sql_text.startswith("DESCRIBE TABLE") and "india_post_pincode_directory" in sql_text:
+            return pd.DataFrame({"col_name": ["pincode", "district", "state"]})
+        if sql_text.startswith("DESCRIBE TABLE") and "nfhs_5_district_health_indicators" in sql_text:
+            return pd.DataFrame({"col_name": ["district", "state"]})
+        if "india_post_pincode_directory" in sql_text:
+            return pd.DataFrame(
+                [
+                    {"pincode": "560001", "district": "Bengaluru Urban", "state": "Karnataka"},
+                    {"pincode": "560001", "district": "Bengaluru Urban", "state": "Karnataka"},
+                ]
+            )
+        if "nfhs_5_district_health_indicators" in sql_text:
+            return pd.DataFrame(
+                [
+                    {"district": "Bengaluru Urban", "state": "Karnataka"},
+                    {"district": "Bengaluru Urban", "state": "Karnataka"},
+                ]
+            )
+        return pd.DataFrame(
+            [
+                {
+                    "unique_id": "facility-1",
+                    "name": "City Hospital",
+                    "address_stateOrRegion": "Karnataka",
+                    "address_zipOrPostcode": "560001",
+                    "equipment": "Ventilator support",
+                }
+            ]
+        )
+
+    monkeypatch.setenv("DATABRICKS_HOST", "https://example.cloud.databricks.com")
+    monkeypatch.setenv("DATABRICKS_HTTP_PATH", "/sql/1.0/warehouses/abc")
+    monkeypatch.setattr(server, "_query", fake_query)
+
+    trust_df, evidence_df = server.load_data()
+
+    assert len(trust_df[trust_df["unique_id"].eq("facility-1") & trust_df["capability"].eq("icu")]) == 1
+    assert len(trust_df) == len(server.TRACKED_CAPABILITIES)
+    assert len(evidence_df.drop_duplicates()) == len(evidence_df)
+
+
 def test_sql_query_path_does_not_require_pat_when_sdk_auth_is_available(monkeypatch):
     calls: list[str] = []
 
