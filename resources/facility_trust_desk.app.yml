@@ -1,0 +1,43 @@
+resources:
+  apps:
+    facility_trust_desk:
+      name: facility-trust-desk-${bundle.target}
+      description: Facility capability trust review desk.
+      source_code_path: ../app
+      resources:
+        - name: sql-warehouse
+          description: SQL warehouse used by the app to query Unity Catalog tables.
+          sql_warehouse:
+            id: ${var.sql_warehouse_id}
+            permission: CAN_USE
+        - name: table
+          description: Facility source table.
+          uc_securable:
+            securable_type: TABLE
+            securable_full_name: ${var.catalog}.${var.schema}.facilities
+            permission: SELECT
+        - name: table-2
+          description: India post pincode directory source table.
+          uc_securable:
+            securable_type: TABLE
+            securable_full_name: ${var.catalog}.${var.schema}.india_post_pincode_directory
+            permission: SELECT
+        - name: table-3
+          description: NFHS-5 district health indicators source table.
+          uc_securable:
+            securable_type: TABLE
+            securable_full_name: ${var.catalog}.${var.schema}.nfhs_5_district_health_indicators
+            permission: SELECT
+      config:
+        command:
+          - bash
+          - start.sh
+        env:
+          - name: DATABRICKS_HOST
+            value: ${var.workspace_host}
+          - name: TRUST_DESK_CATALOG
+            value: ${var.catalog}
+          - name: TRUST_DESK_SCHEMA
+            value: ${var.schema}
+          - name: TRUST_DESK_WAREHOUSE_ID
+            value: ${var.sql_warehouse_id}

@@ -1,0 +1,627 @@
+import { useEffect, useMemo, useState } from "react";
+
+const MAX_SCORE = 6;
+const GOOD_SCORE_THRESHOLD = 5;
+const CAPABILITIES = ["icu", "maternity", "emergency", "oncology", "trauma", "nicu"];
+const SIGNAL_ORDER: Record<string, number> = {
+  "weak evidence": 0,
+  "partial evidence": 1,
+  "strong evidence": 2,
+  "good evidence": 2,
+  "no claim": 3
+};
+const SIGNAL_CLASS: Record<string, string> = {
+  "good evidence": "good",
+  "strong evidence": "strong",
+  "partial evidence": "partial",
+  "weak evidence": "weak",
+  "no claim": "none"
+};
+
+type Theme = "dark" | "light";
+
+type TrustRow = {
+  unique_id: string | null;
+  name: string | null;
+  organization_type: string | null;
+  facilityTypeId: string | null;
+  address_city: string | null;
+  address_stateOrRegion: string | null;
+  address_zipOrPostcode: string | null;
+  capability: string;
+  trust_signal: string;
+  score: number;
+  evidence_count: number | null;
+  strong_evidence_count: number | null;
+  weak_evidence_count: number | null;
+  suspicious_evidence_count: number | null;
+  trust_explanation: string | null;
+  search_text: string | null;
+};
+
+type EvidenceRow = {
+  source_field: string | null;
+  matched_text: string | null;
+  match_strength: string | null;
+  evidence_reason: string | null;
+  score: number;
+};
+
+type ApiStatus = {
+  sql_configured?: boolean;
+  databricks_host_configured?: boolean;
+  warehouse_configured?: boolean;
+  using_token_auth?: boolean;
+  using_sdk_auth?: boolean;
+  tables?: Record<string, string>;
+  row_limit?: number;
+  last_load?: Record<string, unknown>;
+  [key: string]: unknown;
+};
+
+type FacilitySummary = {
+  unique_id: string;
+  name: string;
+  organization_type: string;
+  city: string;
+  state: string;
+  postcode: string;
+  rows: TrustRow[];
+};
+
+function formatCount(value: number): string {
+  return new Intl.NumberFormat().format(value);
+}
+
+function cappedScore(score: number | null | undefined): number {
+  return Math.min(MAX_SCORE, Math.max(0, Number(score || 0)));
+}
+
+function signalClass(signal: string): string {
+  return SIGNAL_CLASS[signal] || "none";
+}
+
+function displayTrustSignal(row: TrustRow): string {
+  return cappedScore(row.score) >= GOOD_SCORE_THRESHOLD ? "good evidence" : row.trust_signal;
+}
+
+function titleCase(value: string): string {
+  return value.replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function rowRisk(row: TrustRow): number {
+  return SIGNAL_ORDER[displayTrustSignal(row)] ?? 4;
+}
+
+function ThemeIcon({ theme }: { theme: Theme }) {
+  if (theme === "dark") {
+    return (
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M21 14.8A8.5 8.5 0 0 1 9.2 3a7 7 0 1 0 11.8 11.8z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M12 4V2M12 22v-2M4.9 4.9 3.5 3.5M20.5 20.5l-1.4-1.4M4 12H2M22 12h-2M4.9 19.1l-1.4 1.4M20.5 3.5l-1.4 1.4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      <circle cx="12" cy="12" r="4" stroke="currentColor" strokeWidth="2" />
+    </svg>
+  );
+}
+
+function SignalBadge({ signal }: { signal: string }) {
+  return <span className={`signal ${signalClass(signal)}`}>{titleCase(signal || "no claim")}</span>;
+}
+
+function CapabilitySignalBadge({ row }: { row: TrustRow }) {
+  const signal = displayTrustSignal(row);
+  return <span className={`signal ${signalClass(signal)}`}>{row.capability.toUpperCase()}</span>;
+}
+
+function EvidenceStrengthBadge({ strength }: { strength: string | null }) {
+  return <SignalBadge signal={strength === "strong" ? "strong evidence" : "weak evidence"} />;
+}
+
+async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const started = performance.now();
+  console.info("[Facility Trust Desk] request_start", { url });
+  const response = await fetch(url, init);
+  const text = await response.text();
+  let data: unknown = null;
+
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+
+  const elapsedMs = Math.round(performance.now() - started);
+  console.info("[Facility Trust Desk] request_done", {
+    url,
+    status: response.status,
+    ok: response.ok,
+    elapsedMs,
+    body: data
+  });
+
+  if (!response.ok) {
+    const detail = typeof data === "object" && data !== null && "detail" in data ? String((data as { detail?: unknown }).detail) : text;
+    throw new Error(`${url} returned ${response.status}${detail ? `: ${detail}` : ""}`);
+  }
+
+  return data as T;
+}
+
+function DebugPanel({ status }: { status: ApiStatus | null }) {
+  if (!status) return null;
+  return (
+    <details className="debug-panel" open>
+      <summary>Debug status</summary>
+      <pre>{JSON.stringify(status, null, 2)}</pre>
+    </details>
+  );
+}
+
+function App() {
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("facilityTrustDeskTheme") === "light" ? "light" : "dark"));
+  const [rows, setRows] = useState<TrustRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [stateFilter, setStateFilter] = useState("all");
+  const [capabilityFilter, setCapabilityFilter] = useState("all");
+  const [signalFilter, setSignalFilter] = useState("all");
+  const [selectedFacilityId, setSelectedFacilityId] = useState<string | null>(null);
+  const [selectedCapability, setSelectedCapability] = useState("icu");
+  const [evidence, setEvidence] = useState<EvidenceRow[]>([]);
+  const [evidenceLoading, setEvidenceLoading] = useState(false);
+  const [toast, setToast] = useState(false);
+  const [debugStatus, setDebugStatus] = useState<ApiStatus | null>(null);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("facilityTrustDeskTheme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadStatus(phase: string) {
+      try {
+        const status = await fetchJson<ApiStatus>("/api/status");
+        if (!cancelled) {
+          setDebugStatus(status);
+        }
+        console.info("[Facility Trust Desk] status", { phase, status });
+        return status;
+      } catch (caught) {
+        console.error("[Facility Trust Desk] status_failed", { phase, error: caught });
+        return null;
+      }
+    }
+
+    loadStatus("before_trust");
+    fetchJson<TrustRow[]>("/api/trust")
+      .then((data: TrustRow[]) => {
+        if (cancelled) return;
+        const prepared = data.map((row) => ({ ...row, score: cappedScore(row.score) }));
+        console.info("[Facility Trust Desk] trust_rows_loaded", {
+          rows: prepared.length,
+          facilities: new Set(prepared.map((row) => row.unique_id || `${row.name}-${row.address_city}`)).size,
+          sample: prepared.slice(0, 3)
+        });
+        if (prepared.length === 0) {
+          console.warn("[Facility Trust Desk] trust_rows_empty");
+        }
+        setRows(prepared);
+        setLoading(false);
+        loadStatus("after_trust_success");
+      })
+      .catch((caught: Error) => {
+        if (cancelled) return;
+        console.error("[Facility Trust Desk] trust_load_failed", caught);
+        setError(caught.message);
+        setLoading(false);
+        loadStatus("after_trust_failure");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const states = useMemo(
+    () => Array.from(new Set(rows.map((row) => row.address_stateOrRegion).filter(Boolean) as string[])).sort(),
+    [rows]
+  );
+
+  const filteredRows = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (stateFilter !== "all" && row.address_stateOrRegion !== stateFilter) return false;
+      if (capabilityFilter !== "all" && row.capability !== capabilityFilter) return false;
+      const signal = displayTrustSignal(row);
+      if (signalFilter !== "all" && signal !== signalFilter) return false;
+      if (!term) return true;
+      return [
+        row.name,
+        row.address_city,
+        row.address_stateOrRegion,
+        row.organization_type,
+        row.facilityTypeId,
+        row.capability,
+        signal,
+        row.search_text
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase()
+        .includes(term);
+    });
+  }, [capabilityFilter, rows, search, signalFilter, stateFilter]);
+
+  const facilities = useMemo<FacilitySummary[]>(() => {
+    const grouped = new Map<string, FacilitySummary>();
+    for (const row of filteredRows) {
+      const id = row.unique_id || `${row.name}-${row.address_city}`;
+      if (!grouped.has(id)) {
+        grouped.set(id, {
+          unique_id: id,
+          name: row.name || "Unknown facility",
+          organization_type: row.organization_type || row.facilityTypeId || "Unknown type",
+          city: row.address_city || "",
+          state: row.address_stateOrRegion || "",
+          postcode: row.address_zipOrPostcode || "",
+          rows: []
+        });
+      }
+      grouped.get(id)!.rows.push(row);
+    }
+    return Array.from(grouped.values()).sort((left, right) => {
+      const leftRisk = Math.min(...left.rows.map(rowRisk));
+      const rightRisk = Math.min(...right.rows.map(rowRisk));
+      return leftRisk - rightRisk || left.name.localeCompare(right.name);
+    });
+  }, [filteredRows]);
+
+  useEffect(() => {
+    if (!facilities.length) {
+      setSelectedFacilityId(null);
+      return;
+    }
+    if (!selectedFacilityId || !facilities.some((facility) => facility.unique_id === selectedFacilityId)) {
+      setSelectedFacilityId(facilities[0].unique_id);
+    }
+  }, [facilities, selectedFacilityId]);
+
+  const selectedFacility = facilities.find((facility) => facility.unique_id === selectedFacilityId) || null;
+  const selectedRows = useMemo(() => {
+    if (!selectedFacility) return [];
+    return selectedFacility.rows.slice().sort((left, right) => {
+      const scoreDiff = cappedScore(right.score) - cappedScore(left.score);
+      if (scoreDiff !== 0) return scoreDiff;
+      const riskDiff = rowRisk(left) - rowRisk(right);
+      if (riskDiff !== 0) return riskDiff;
+      return CAPABILITIES.indexOf(left.capability) - CAPABILITIES.indexOf(right.capability);
+    });
+  }, [selectedFacility]);
+
+  useEffect(() => {
+    if (!selectedRows.length) return;
+    if (!selectedRows.some((row) => row.capability === selectedCapability)) {
+      setSelectedCapability(selectedRows[0].capability);
+    }
+  }, [selectedCapability, selectedRows]);
+
+  useEffect(() => {
+    if (!selectedFacilityId || !selectedCapability) {
+      setEvidence([]);
+      return;
+    }
+    const controller = new AbortController();
+    setEvidenceLoading(true);
+    const params = new URLSearchParams({ unique_id: selectedFacilityId, capability: selectedCapability });
+    const evidenceUrl = `/api/evidence?${params.toString()}`;
+    fetchJson<EvidenceRow[]>(evidenceUrl, { signal: controller.signal })
+      .then((data: EvidenceRow[]) => {
+        const prepared = data.map((row) => ({ ...row, score: cappedScore(row.score) }));
+        console.info("[Facility Trust Desk] evidence_rows_loaded", {
+          uniqueId: selectedFacilityId,
+          capability: selectedCapability,
+          rows: prepared.length,
+          sample: prepared.slice(0, 3)
+        });
+        setEvidence(prepared);
+        setEvidenceLoading(false);
+      })
+      .catch((caught: Error) => {
+        if (caught.name === "AbortError") return;
+        console.error("[Facility Trust Desk] evidence_load_failed", {
+          uniqueId: selectedFacilityId,
+          capability: selectedCapability,
+          error: caught
+        });
+        setEvidence([]);
+        setEvidenceLoading(false);
+      });
+    return () => controller.abort();
+  }, [selectedCapability, selectedFacilityId]);
+
+  const metrics = useMemo(() => {
+    const facilityIds = new Set(filteredRows.map((row) => row.unique_id || `${row.name}-${row.address_city}`));
+    return {
+      facilities: facilityIds.size,
+      strong: filteredRows.filter((row) => displayTrustSignal(row) === "good evidence" || displayTrustSignal(row) === "strong evidence").length,
+      review: filteredRows.filter((row) => displayTrustSignal(row) === "weak evidence" || displayTrustSignal(row) === "partial evidence").length,
+      none: filteredRows.filter((row) => displayTrustSignal(row) === "no claim").length
+    };
+  }, [filteredRows]);
+
+  function resetFilters() {
+    setSearch("");
+    setStateFilter("all");
+    setCapabilityFilter("all");
+    setSignalFilter("all");
+    setSelectedCapability("icu");
+    setToast(true);
+    window.setTimeout(() => setToast(false), 1500);
+  }
+
+  function showFlagged() {
+    setSignalFilter("weak evidence");
+    setToast(true);
+    window.setTimeout(() => setToast(false), 1500);
+  }
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <path d="M12 3l7 3v5c0 4.7-2.8 8.1-7 10-4.2-1.9-7-5.3-7-10V6l7-3z" stroke="currentColor" strokeWidth="2" />
+              <path d="M8 12h8M12 8v8" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            </svg>
+          </div>
+          <div>
+            <h1>Facility Trust Desk</h1>
+            <p>Claim review for ICU, maternity, emergency, oncology, trauma, and NICU capabilities</p>
+          </div>
+        </div>
+        <div className="top-actions">
+          <div className="theme-toggle" aria-label="Color theme">
+            {(["dark", "light"] as Theme[]).map((option) => (
+              <button
+                className={`theme-option ${theme === option ? "active" : ""}`}
+                type="button"
+                aria-pressed={theme === option}
+                key={option}
+                onClick={() => setTheme(option)}
+              >
+                <ThemeIcon theme={option} />
+                {titleCase(option)}
+              </button>
+            ))}
+          </div>
+          <button className="icon-button" type="button" title="Reset filters" aria-label="Reset filters" onClick={resetFilters}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <button className="primary-button" type="button" onClick={showFlagged}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M4 5h16M4 12h10M4 19h7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+              <path d="M17 14l2 2 4-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            Review flagged
+          </button>
+        </div>
+      </header>
+
+      <section className="toolbar" aria-label="Filters">
+        <div className="field">
+          <label htmlFor="search">Search</label>
+          <input id="search" type="search" placeholder="Facility, city, source field" value={search} onChange={(event) => setSearch(event.target.value)} />
+        </div>
+        <div className="field">
+          <label htmlFor="stateFilter">State</label>
+          <select id="stateFilter" value={stateFilter} onChange={(event) => setStateFilter(event.target.value)}>
+            <option value="all">All states</option>
+            {states.map((state) => (
+              <option key={state} value={state}>
+                {state}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="capabilityFilter">Capability</label>
+          <select id="capabilityFilter" value={capabilityFilter} onChange={(event) => setCapabilityFilter(event.target.value)}>
+            <option value="all">All capabilities</option>
+            {CAPABILITIES.map((capability) => (
+              <option key={capability} value={capability}>
+                {capability.toUpperCase()}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="field">
+          <label htmlFor="signalFilter">Trust signal</label>
+          <select id="signalFilter" value={signalFilter} onChange={(event) => setSignalFilter(event.target.value)}>
+            <option value="all">All signals</option>
+            <option value="good evidence">Good evidence</option>
+            <option value="strong evidence">Strong evidence</option>
+            <option value="partial evidence">Partial evidence</option>
+            <option value="weak evidence">Weak evidence</option>
+            <option value="no claim">No claim</option>
+          </select>
+        </div>
+      </section>
+
+      <main className="workspace">
+        <aside className="rail" aria-label="Facility review queue">
+          <div className="rail-head">
+            <div>
+              <div className="eyebrow">Review queue</div>
+              <div className="muted">{loading ? "Loading trust rows" : "Sorted by claim risk"}</div>
+            </div>
+            <span className="count-pill">{formatCount(facilities.length)}</span>
+          </div>
+          <div className="facility-list">
+            {error && (
+              <div className="empty-state">
+                Unable to load trust rows: {error}
+                <DebugPanel status={debugStatus} />
+              </div>
+            )}
+            {!loading && !error && facilities.length === 0 && (
+              <div className="empty-state">
+                No facilities match the current filters.
+                <DebugPanel status={debugStatus} />
+              </div>
+            )}
+            {facilities.map((facility) => {
+              const visibleRows = facility.rows.filter((row) => displayTrustSignal(row) !== "no claim").slice(0, 3);
+              return (
+                <button
+                  className={`facility-row ${facility.unique_id === selectedFacilityId ? "active" : ""}`}
+                  type="button"
+                  key={facility.unique_id}
+                  onClick={() => setSelectedFacilityId(facility.unique_id)}
+                >
+                  <strong>{facility.name}</strong>
+                  <span className="muted">
+                    {[facility.city, facility.state, facility.organization_type].filter(Boolean).join(" | ") || "Unknown location"}
+                  </span>
+                  <span className="mini-signals">
+                    {visibleRows.length > 0 ? visibleRows.map((row) => <CapabilitySignalBadge key={row.capability} row={row} />) : <SignalBadge signal="no claim" />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </aside>
+
+        <section className="detail" aria-label="Facility evidence detail">
+          <div className="summary-strip">
+            <div className="metric">
+              <span>Facilities</span>
+              <strong>{formatCount(metrics.facilities)}</strong>
+            </div>
+            <div className="metric">
+              <span>Strong rows</span>
+              <strong>{formatCount(metrics.strong)}</strong>
+            </div>
+            <div className="metric">
+              <span>Needs review</span>
+              <strong>{formatCount(metrics.review)}</strong>
+            </div>
+            <div className="metric">
+              <span>No claim rows</span>
+              <strong>{formatCount(metrics.none)}</strong>
+            </div>
+          </div>
+
+          <div className="facility-title">
+            <div>
+              <h2>{selectedFacility?.name || "Select a facility"}</h2>
+              <p>
+                {selectedFacility
+                  ? [selectedFacility.city, selectedFacility.state, selectedFacility.postcode, selectedFacility.organization_type].filter(Boolean).join(" | ")
+                  : "Evidence matrix will appear here."}
+              </p>
+            </div>
+          </div>
+
+          <div className="matrix">
+            <table>
+              <thead>
+                <tr>
+                  <th style={{ width: "18%" }}>Capability</th>
+                  <th style={{ width: "24%" }}>Trust signal</th>
+                  <th style={{ width: "18%" }}>Score</th>
+                  <th>Explanation</th>
+                </tr>
+              </thead>
+              <tbody>
+                {!selectedRows.length && (
+                  <tr>
+                    <td colSpan={4}>No facility capability rows are available for this selection.</td>
+                  </tr>
+                )}
+                {selectedRows.map((row) => {
+                  const score = cappedScore(row.score);
+                  const signal = displayTrustSignal(row);
+                  return (
+                    <tr
+                      className={row.capability === selectedCapability ? "selected-row" : ""}
+                      key={`${row.unique_id}-${row.capability}`}
+                      onClick={() => setSelectedCapability(row.capability)}
+                    >
+                      <td>
+                        <button className="link-button" type="button" onClick={() => setSelectedCapability(row.capability)}>
+                          {row.capability.toUpperCase()}
+                        </button>
+                      </td>
+                      <td>
+                        <SignalBadge signal={signal} />
+                      </td>
+                      <td>
+                        <strong>{score} / 6</strong>
+                        <div className={`score-bar score-bar-${signalClass(signal)}`} aria-hidden="true">
+                          <span style={{ width: `${(score / MAX_SCORE) * 100}%` }} />
+                        </div>
+                      </td>
+                      <td>{row.trust_explanation || "No explanation available."}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          <section className="evidence" aria-label="Selected capability evidence">
+            <div className="section-head">
+              <div className="eyebrow">Evidence detail</div>
+              <div className="muted">{selectedFacility ? `${selectedFacility.name} | ${selectedCapability.toUpperCase()}` : "Select a capability row in the matrix"}</div>
+            </div>
+            {evidenceLoading && <div className="evidence-empty">Loading evidence.</div>}
+            {!evidenceLoading && evidence.length === 0 && <div className="evidence-empty">No matched internal evidence for this facility and capability.</div>}
+            {!evidenceLoading && evidence.length > 0 && (
+              <table>
+                <thead>
+                  <tr>
+                    <th style={{ width: "16%" }}>Source field</th>
+                    <th style={{ width: "18%" }}>Match strength</th>
+                    <th style={{ width: "12%" }}>Score</th>
+                    <th style={{ width: "24%" }}>Reason</th>
+                    <th>Matched text</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {evidence.map((row, index) => (
+                    <tr key={`${row.source_field}-${index}`}>
+                      <td>{row.source_field || "Unknown"}</td>
+                      <td>
+                        <EvidenceStrengthBadge strength={row.match_strength} />
+                      </td>
+                      <td>{cappedScore(row.score)} / 6</td>
+                      <td>{row.evidence_reason || "No reason provided."}</td>
+                      <td>{row.matched_text || ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </section>
+        </section>
+      </main>
+      <div className={`toast ${toast ? "show" : ""}`} role="status" aria-live="polite">
+        {signalFilter === "weak evidence" ? "Flagged review queue active" : "Filters reset"}
+      </div>
+    </div>
+  );
+}
+
+export default App;

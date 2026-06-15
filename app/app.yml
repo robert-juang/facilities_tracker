@@ -1,0 +1,38 @@
+command:
+  - bash
+  - start.sh
+
+resources:
+  - name: sql-warehouse
+    description: SQL warehouse used by the app to query Unity Catalog tables.
+    sql_warehouse:
+      id: "ad168327fa945362"
+      permission: CAN_USE
+  - name: table
+    description: Facility source table.
+    uc_securable:
+      securable_type: TABLE
+      securable_full_name: databricks_virtue_foundation_dataset_dais_2026.virtue_foundation_dataset.facilities
+      permission: SELECT
+  - name: table-2
+    description: India post pincode directory source table.
+    uc_securable:
+      securable_type: TABLE
+      securable_full_name: databricks_virtue_foundation_dataset_dais_2026.virtue_foundation_dataset.india_post_pincode_directory
+      permission: SELECT
+  - name: table-3
+    description: NFHS-5 district health indicators source table.
+    uc_securable:
+      securable_type: TABLE
+      securable_full_name: databricks_virtue_foundation_dataset_dais_2026.virtue_foundation_dataset.nfhs_5_district_health_indicators
+      permission: SELECT
+
+env:
+  - name: DATABRICKS_HOST
+    value: "https://dbc-43f7a43b-0949.cloud.databricks.com"
+  - name: TRUST_DESK_WAREHOUSE_ID
+    value: "ad168327fa945362"
+  - name: TRUST_DESK_CATALOG
+    value: "databricks_virtue_foundation_dataset_dais_2026"
+  - name: TRUST_DESK_SCHEMA
+    value: "virtue_foundation_dataset"

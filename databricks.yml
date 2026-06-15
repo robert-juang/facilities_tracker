@@ -1,0 +1,64 @@
+# This is a Databricks asset bundle definition for facilities_tracker.
+# See https://docs.databricks.com/dev-tools/bundles/index.html for documentation.
+bundle:
+  name: facilities_tracker
+  uuid: c65526d8-acf7-4ac8-ab39-419b9a041a9d
+
+include:
+  - resources/*.yml
+
+sync:
+  exclude:
+    - local_exports/*.csv
+
+artifacts:
+  python_artifact:
+    type: whl
+    build: uv build --wheel
+
+# Variable declarations. These variables are assigned in the dev/prod targets below.
+variables:
+  catalog:
+    description: The catalog to use
+    default: databricks_virtue_foundation_dataset_dais_2026
+  schema:
+    description: The schema to use
+    default: virtue_foundation_dataset
+  sql_warehouse_id:
+    description: SQL warehouse ID used by the Facility Trust Desk app
+    default: ad168327fa945362
+  workspace_host:
+    description: Databricks workspace URL used by the Facility Trust Desk app
+    default: https://dbc-43f7a43b-0949.cloud.databricks.com
+
+targets:
+  dev:
+    # The default target uses 'mode: development' to create a development copy.
+    # - Deployed resources get prefixed with '[dev my_user_name]'
+    # - Any job schedules and triggers are paused by default.
+    # See also https://docs.databricks.com/dev-tools/bundles/deployment-modes.html.
+    mode: development
+    default: true
+    workspace:
+      host: https://dbc-43f7a43b-0949.cloud.databricks.com
+      # Bundle source files are synced under ${workspace.root_path}/files.
+      # For dev this resolves to:
+      # /Workspace/Users/zdjiang20001225@gmail.com/.bundle/facilities_tracker/dev/files
+      root_path: /Workspace/Users/zdjiang20001225@gmail.com/.bundle/${bundle.name}/${bundle.target}
+    variables:
+      catalog: databricks_virtue_foundation_dataset_dais_2026
+      schema: virtue_foundation_dataset
+      workspace_host: https://dbc-43f7a43b-0949.cloud.databricks.com
+  prod:
+    mode: production
+    workspace:
+      host: https://dbc-43f7a43b-0949.cloud.databricks.com
+      # We explicitly deploy to /Workspace/Users/zdjiang20001225@gmail.com to make sure we only have a single copy.
+      root_path: /Workspace/Users/zdjiang20001225@gmail.com/.bundle/${bundle.name}/${bundle.target}
+    variables:
+      catalog: databricks_virtue_foundation_dataset_dais_2026
+      schema: virtue_foundation_dataset
+      workspace_host: https://dbc-43f7a43b-0949.cloud.databricks.com
+    permissions:
+      - user_name: zdjiang20001225@gmail.com
+        level: CAN_MANAGE

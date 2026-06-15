@@ -1,0 +1,1227 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Facility Trust Desk</title>
+  <style>
+    :root {
+      --bg: #f7f8fb;
+      --panel: #ffffff;
+      --panel-strong: #ffffff;
+      --panel-2: #f0f4f8;
+      --panel-3: #fbfcfe;
+      --line: #d9e0e8;
+      --text: #1b2633;
+      --muted: #627083;
+      --strong: #14845f;
+      --strong-bg: #dff4ea;
+      --partial: #9b6a00;
+      --partial-bg: #fff1c7;
+      --weak: #b23b3b;
+      --weak-bg: #ffe1de;
+      --none: #68778a;
+      --none-bg: #e8edf3;
+      --accent: #255c99;
+      --accent-strong: #1d4e85;
+      --accent-bg: #dfefff;
+      --focus: #123f70;
+      --focus-shadow: rgba(37, 92, 153, 0.16);
+      --field-bg: #ffffff;
+      --field-text: #1b2633;
+      --field-placeholder: #8793a3;
+      --field-border: #c8d2dd;
+      --field-hover: #f2f7fc;
+      --row-hover: #f7fbff;
+      --table-head: #f8fafc;
+      --score-track: #e7ecf2;
+      --button-bg: #ffffff;
+      --button-hover: #f2f7fc;
+      --shadow: 0 18px 42px rgba(29, 45, 66, 0.11);
+      color-scheme: light;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    html[data-theme="dark"] {
+      --bg: #11161d;
+      --panel: #171e27;
+      --panel-strong: #1d2630;
+      --panel-2: #25313d;
+      --panel-3: #141b23;
+      --line: #303d4b;
+      --text: #edf3fa;
+      --muted: #9aa9ba;
+      --strong: #67d39d;
+      --strong-bg: #123827;
+      --partial: #f0bf4f;
+      --partial-bg: #42320f;
+      --weak: #ff8a7c;
+      --weak-bg: #4a1f1d;
+      --none: #a6b3c1;
+      --none-bg: #2a3440;
+      --accent: #5fa8f3;
+      --accent-strong: #2f7dcc;
+      --accent-bg: #162f4c;
+      --focus: #8bc7ff;
+      --focus-shadow: rgba(95, 168, 243, 0.24);
+      --field-bg: #101720;
+      --field-text: #f3f7fb;
+      --field-placeholder: #7f8c9b;
+      --field-border: #3b4a59;
+      --field-hover: #1b2631;
+      --row-hover: #1a2530;
+      --table-head: #151d26;
+      --score-track: #273340;
+      --button-bg: #1a2430;
+      --button-hover: #223041;
+      --shadow: 0 18px 44px rgba(0, 0, 0, 0.34);
+      color-scheme: dark;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      min-width: 320px;
+    }
+
+    button, input, select, textarea {
+      font: inherit;
+    }
+
+    button {
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+    }
+
+    .app {
+      min-height: 100vh;
+      display: grid;
+      grid-template-rows: auto auto 1fr;
+    }
+
+    .topbar {
+      min-height: 76px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 18px;
+      padding: 16px 24px;
+      background: var(--panel-strong);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      width: 42px;
+      height: 42px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      color: white;
+      background: linear-gradient(135deg, #255c99, #14845f);
+      flex: 0 0 auto;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 22px;
+      line-height: 1.1;
+      letter-spacing: 0;
+    }
+
+    .brand p {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    .top-actions {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+
+    .icon-button, .primary-button {
+      border: 1px solid var(--line);
+      background: var(--button-bg);
+      color: var(--text);
+      min-height: 38px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 0 12px;
+      white-space: nowrap;
+    }
+
+    .icon-button:hover, .primary-button:hover {
+      background: var(--button-hover);
+      border-color: var(--field-border);
+    }
+
+    .icon-button {
+      width: 38px;
+      padding: 0;
+    }
+
+    .primary-button {
+      border-color: var(--accent);
+      background: var(--accent-strong);
+      color: #ffffff;
+    }
+
+    .primary-button:hover {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #ffffff;
+    }
+
+    .theme-toggle {
+      display: inline-grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 3px;
+      min-height: 38px;
+      padding: 3px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--panel-2);
+    }
+
+    .theme-option {
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--muted);
+      min-width: 72px;
+      min-height: 30px;
+      padding: 0 10px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      font-size: 13px;
+      font-weight: 750;
+    }
+
+    .theme-option:hover {
+      color: var(--text);
+      background: var(--button-hover);
+    }
+
+    .theme-option.active {
+      color: var(--text);
+      background: var(--panel-strong);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+    }
+
+    .toolbar {
+      display: grid;
+      grid-template-columns: minmax(220px, 1fr) repeat(3, minmax(160px, 220px));
+      gap: 12px;
+      padding: 14px 24px;
+      background: var(--panel-3);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .field {
+      display: grid;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    label {
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    input, select, textarea {
+      width: 100%;
+      border: 1px solid var(--field-border);
+      border-radius: 8px;
+      background: var(--field-bg);
+      color: var(--field-text);
+      min-height: 40px;
+      padding: 9px 12px;
+      outline: none;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+      transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+    }
+
+    select {
+      appearance: none;
+      padding-right: 36px;
+      background-image:
+        linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+        linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+      background-position:
+        calc(100% - 18px) 17px,
+        calc(100% - 13px) 17px;
+      background-size: 5px 5px, 5px 5px;
+      background-repeat: no-repeat;
+    }
+
+    input::placeholder, textarea::placeholder {
+      color: var(--field-placeholder);
+    }
+
+    input:hover, select:hover, textarea:hover {
+      background: var(--field-hover);
+      border-color: var(--accent);
+    }
+
+    input:focus, select:focus, textarea:focus, button:focus-visible {
+      border-color: var(--focus);
+      box-shadow: 0 0 0 3px var(--focus-shadow);
+    }
+
+    option {
+      background: var(--field-bg);
+      color: var(--field-text);
+    }
+
+    .workspace {
+      display: grid;
+      grid-template-columns: 290px minmax(0, 1fr);
+      min-height: 0;
+    }
+
+    .rail, .detail {
+      min-width: 0;
+      min-height: 0;
+    }
+
+    .rail {
+      background: var(--panel);
+      border-right: 1px solid var(--line);
+      display: grid;
+      grid-template-rows: auto 1fr;
+    }
+
+    .rail-head, .section-head {
+      padding: 16px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .rail-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    .eyebrow {
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .count-pill {
+      border-radius: 999px;
+      background: var(--panel-2);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 8px;
+    }
+
+    .facility-list {
+      overflow: auto;
+      padding: 8px;
+      display: grid;
+      align-content: start;
+      gap: 8px;
+    }
+
+    .facility-row {
+      border: 1px solid transparent;
+      background: var(--panel);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 11px;
+      text-align: left;
+      display: grid;
+      gap: 8px;
+      width: 100%;
+    }
+
+    .facility-row:hover {
+      border-color: var(--line);
+      background: var(--row-hover);
+    }
+
+    .facility-row.active {
+      border-color: var(--accent);
+      background: var(--accent-bg);
+    }
+
+    .facility-row strong {
+      font-size: 14px;
+      line-height: 1.25;
+    }
+
+    .muted {
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .mini-signals {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .signal {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 26px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 750;
+      white-space: nowrap;
+    }
+
+    .signal::before {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      background: currentColor;
+    }
+
+    .signal.strong { color: var(--strong); background: var(--strong-bg); }
+    .signal.partial { color: var(--partial); background: var(--partial-bg); }
+    .signal.weak { color: var(--weak); background: var(--weak-bg); }
+    .signal.none { color: var(--none); background: var(--none-bg); }
+
+    .detail {
+      overflow: auto;
+      padding: 22px 24px 28px;
+    }
+
+    .summary-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .metric {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 14px;
+      min-width: 0;
+    }
+
+    .metric span {
+      color: var(--muted);
+      display: block;
+      font-size: 12px;
+      font-weight: 700;
+      text-transform: uppercase;
+    }
+
+    .metric strong {
+      display: block;
+      margin-top: 8px;
+      font-size: 26px;
+      line-height: 1;
+    }
+
+    .facility-title {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      align-items: flex-start;
+      margin: 0 0 16px;
+    }
+
+    .facility-title h2 {
+      margin: 0;
+      font-size: 26px;
+      line-height: 1.16;
+      letter-spacing: 0;
+    }
+
+    .facility-title p {
+      margin: 7px 0 0;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .matrix {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+      box-shadow: var(--shadow);
+      margin-bottom: 18px;
+    }
+
+    .matrix table, .evidence table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+
+    th, td {
+      text-align: left;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+      font-size: 13px;
+    }
+
+    th {
+      color: var(--muted);
+      background: var(--table-head);
+      font-size: 12px;
+      text-transform: uppercase;
+      letter-spacing: 0;
+    }
+
+    tr:last-child td { border-bottom: 0; }
+
+    .score-bar {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--score-track);
+      overflow: hidden;
+      margin-top: 8px;
+    }
+
+    .score-bar span {
+      display: block;
+      height: 100%;
+      border-radius: inherit;
+      background: var(--accent);
+    }
+
+    .evidence {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .evidence-empty {
+      padding: 18px;
+      color: var(--muted);
+      font-size: 14px;
+    }
+
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 18px;
+      background: var(--text);
+      color: #ffffff;
+      padding: 11px 14px;
+      border-radius: 8px;
+      box-shadow: var(--shadow);
+      font-size: 13px;
+      opacity: 0;
+      transform: translateY(8px);
+      transition: opacity 160ms ease, transform 160ms ease;
+      pointer-events: none;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    @media (max-width: 1180px) {
+      .workspace {
+        grid-template-columns: 260px minmax(0, 1fr);
+      }
+    }
+
+    @media (max-width: 820px) {
+      .topbar {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .top-actions {
+        justify-content: flex-start;
+      }
+
+      .toolbar {
+        grid-template-columns: 1fr 1fr;
+      }
+
+      .workspace {
+        grid-template-columns: 1fr;
+      }
+
+      .rail {
+        border-right: 0;
+        border-bottom: 1px solid var(--line);
+        max-height: 330px;
+      }
+
+      .summary-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .facility-title {
+        flex-direction: column;
+      }
+
+      .matrix, .evidence {
+        overflow-x: auto;
+      }
+
+      .matrix table, .evidence table {
+        min-width: 640px;
+      }
+
+    }
+
+    @media (max-width: 560px) {
+      .toolbar, .summary-strip {
+        grid-template-columns: 1fr;
+      }
+
+      .topbar, .toolbar, .detail {
+        padding-left: 14px;
+        padding-right: 14px;
+      }
+
+      .brand h1 {
+        font-size: 20px;
+      }
+
+      .facility-title h2 {
+        font-size: 22px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <path d="M12 3l7 3v5c0 4.7-2.8 8.1-7 10-4.2-1.9-7-5.3-7-10V6l7-3z" stroke="currentColor" stroke-width="2" />
+            <path d="M8 12h8M12 8v8" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div>
+          <h1>Facility Trust Desk</h1>
+          <p>Claim review for ICU, maternity, emergency, oncology, trauma, and NICU capabilities</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <div class="theme-toggle" aria-label="Color theme">
+          <button class="theme-option active" type="button" data-theme-option="dark" aria-pressed="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M21 14.8A8.5 8.5 0 0 1 9.2 3a7 7 0 1 0 11.8 11.8z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
+            </svg>
+            Dark
+          </button>
+          <button class="theme-option" type="button" data-theme-option="light" aria-pressed="false">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path d="M12 4V2M12 22v-2M4.9 4.9 3.5 3.5M20.5 20.5l-1.4-1.4M4 12H2M22 12h-2M4.9 19.1l-1.4 1.4M20.5 3.5l-1.4 1.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+              <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="2" />
+            </svg>
+            Light
+          </button>
+        </div>
+        <button class="icon-button" type="button" id="resetButton" title="Reset filters" aria-label="Reset filters">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <button class="primary-button" type="button" id="reviewButton">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M4 5h16M4 12h10M4 19h7" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            <path d="M17 14l2 2 4-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          Review flagged
+        </button>
+      </div>
+    </header>
+
+    <section class="toolbar" aria-label="Filters">
+      <div class="field">
+        <label for="search">Search</label>
+        <input id="search" type="search" placeholder="Facility, city, source field">
+      </div>
+      <div class="field">
+        <label for="stateFilter">State</label>
+        <select id="stateFilter">
+          <option value="all">All states</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="capabilityFilter">Capability</label>
+        <select id="capabilityFilter">
+          <option value="all">All capabilities</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="signalFilter">Trust signal</label>
+        <select id="signalFilter">
+          <option value="all">All signals</option>
+          <option value="strong evidence">Strong evidence</option>
+          <option value="partial evidence">Partial evidence</option>
+          <option value="weak evidence">Weak evidence</option>
+          <option value="no claim">No claim</option>
+        </select>
+      </div>
+    </section>
+
+    <main class="workspace">
+      <aside class="rail" aria-label="Facility review queue">
+        <div class="rail-head">
+          <div>
+            <div class="eyebrow">Review queue</div>
+            <div class="muted" id="queueHint">Sorted by claim risk</div>
+          </div>
+          <span class="count-pill" id="facilityCount">0</span>
+        </div>
+        <div class="facility-list" id="facilityList"></div>
+      </aside>
+
+      <section class="detail" aria-label="Facility evidence detail">
+        <div class="summary-strip">
+          <div class="metric">
+            <span>Facilities</span>
+            <strong id="metricFacilities">0</strong>
+          </div>
+          <div class="metric">
+            <span>Strong rows</span>
+            <strong id="metricStrong">0</strong>
+          </div>
+          <div class="metric">
+            <span>Needs review</span>
+            <strong id="metricReview">0</strong>
+          </div>
+          <div class="metric">
+            <span>No claim rows</span>
+            <strong id="metricNone">0</strong>
+          </div>
+        </div>
+
+        <div class="facility-title">
+          <div>
+            <h2 id="detailName">Select a facility</h2>
+            <p id="detailMeta">Evidence matrix will appear here.</p>
+          </div>
+          <span class="signal none" id="detailPrimarySignal">No claim</span>
+        </div>
+
+        <div class="matrix">
+          <table>
+            <thead>
+              <tr>
+                <th style="width: 18%">Capability</th>
+                <th style="width: 24%">Trust signal</th>
+                <th style="width: 18%">Score</th>
+                <th>Explanation</th>
+              </tr>
+            </thead>
+            <tbody id="matrixBody"></tbody>
+          </table>
+        </div>
+
+        <section class="evidence" aria-label="Selected capability evidence">
+          <div class="section-head">
+            <div class="eyebrow">Evidence detail</div>
+            <div class="muted" id="evidenceHint">Select a capability row in the matrix</div>
+          </div>
+          <div id="evidenceBody"></div>
+        </section>
+      </section>
+
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite">Flagged review queue active</div>
+
+  <script>
+    const maxScore = 6;
+    const capabilities = ["icu", "maternity", "emergency", "oncology", "trauma", "nicu"];
+    const signalOrder = {
+      "weak evidence": 0,
+      "partial evidence": 1,
+      "strong evidence": 2,
+      "no claim": 3
+    };
+    const signalClass = {
+      "strong evidence": "strong",
+      "partial evidence": "partial",
+      "weak evidence": "weak",
+      "no claim": "none"
+    };
+
+    const rules = [
+      ["icu", /\bicu\b|intensive\s*care|intensivecare|critical\s*care|criticalcare/i, "strong", "ICU or intensive care term"],
+      ["icu", /ventilator|mechanical\s*ventilation|critical\s*care\s*medicine/i, "strong", "critical care equipment or specialty"],
+      ["icu", /high\s*dependency\s*unit|\bhdu\b/i, "weak", "adjacent critical care term"],
+      ["maternity", /maternity|maternal|obstetric|obstetrics|gynecology\s*and\s*obstetrics/i, "strong", "maternity or obstetrics term"],
+      ["maternity", /gynaecology|gynecology|labou?r\s*room|delivery\s*room|institutional\s*birth/i, "strong", "birth service term"],
+      ["maternity", /family\s*planning|antenatal|postnatal/i, "weak", "maternal health adjacent term"],
+      ["emergency", /emergency\s*medicine|emergencymedicine|emergency\s*department|accident\s*and\s*emergency/i, "strong", "emergency service term"],
+      ["emergency", /\b24x?7\b.*emergency|emergency\s*ward|casualty\s*room/i, "strong", "round-the-clock emergency or casualty term"],
+      ["emergency", /ambulance|urgent\s*care/i, "weak", "emergency-adjacent term"],
+      ["oncology", /oncology|oncologist|cancer\s*(care|centre|center|treatment|institute)|radiotherapy/i, "strong", "oncology or cancer care term"],
+      ["oncology", /chemotherapy|medical\s*oncology|surgical\s*oncology|gynecologicaloncology/i, "strong", "oncology specialty or treatment term"],
+      ["oncology", /palliative|tumou?r|radiation/i, "weak", "oncology-adjacent term"],
+      ["trauma", /trauma\s*(centre|center|care|surgery|unit)|burn\s*and\s*trauma|burnandtrauma/i, "strong", "trauma service term"],
+      ["trauma", /head\s*injury|spinal\s*trauma|emergency\s*surger/i, "strong", "trauma procedure term"],
+      ["trauma", /trauma\s*(counsel|therapy|informed|mental)/i, "suspicious", "non-acute trauma context"],
+      ["trauma", /orthopedic\s*trauma|accident/i, "weak", "trauma-adjacent term"],
+      ["nicu", /\bnicu\b|neonatal\s*intensive\s*care|neonatalintensivecare/i, "strong", "NICU term"],
+      ["nicu", /neonatology|neonatologyperinatalmedicine|newborn\s*intensive/i, "strong", "neonatology term"],
+      ["nicu", /nursery\s*services|newborn|neonatal/i, "weak", "newborn care adjacent term"]
+    ];
+
+    const highConfidenceFields = new Set(["capability", "specialties", "procedure", "equipment"]);
+    const mediumConfidenceFields = new Set(["description", "facilityTypeId", "organization_type"]);
+
+    const facilities = [
+      {
+        id: "vf-001",
+        name: "Apex City Medical Centre",
+        type: "General hospital",
+        city: "Bengaluru",
+        state: "Karnataka",
+        fields: {
+          capability: "ICU, 24x7 emergency department, maternity services",
+          specialties: "Critical care medicine; emergency medicine; obstetrics",
+          equipment: "Ventilator support, labor room, ambulance",
+          description: "Multispecialty hospital with intensive care, casualty room, institutional birth services."
+        }
+      },
+      {
+        id: "vf-002",
+        name: "Shanti Women's and Child Health",
+        type: "Specialty clinic",
+        city: "Patna",
+        state: "Bihar",
+        fields: {
+          capability: "Maternity and newborn care",
+          specialties: "Gynecology; antenatal care; nursery services",
+          equipment: "Delivery room",
+          description: "Maternal health center with postnatal care. No intensive care terms are listed."
+        }
+      },
+      {
+        id: "vf-003",
+        name: "North Valley Cancer Institute",
+        type: "Cancer hospital",
+        city: "Delhi",
+        state: "Delhi",
+        fields: {
+          capability: "Cancer treatment center, chemotherapy, radiotherapy",
+          specialties: "Medical oncology; surgical oncology; palliative care",
+          equipment: "Radiation planning equipment",
+          description: "Oncology institute focused on cancer care and tumor boards."
+        }
+      },
+      {
+        id: "vf-004",
+        name: "Hope Community Wellness Centre",
+        type: "Community health center",
+        city: "Jaipur",
+        state: "Rajasthan",
+        fields: {
+          capability: "Emergency ambulance, trauma counselling, family planning",
+          specialties: "Urgent care, antenatal services",
+          equipment: "Ambulance",
+          description: "Primary care facility. Trauma appears in mental health context."
+        }
+      },
+      {
+        id: "vf-005",
+        name: "Eastern Burn and Trauma Hospital",
+        type: "Trauma hospital",
+        city: "Kolkata",
+        state: "West Bengal",
+        fields: {
+          capability: "Burn and trauma unit, emergency surgery",
+          specialties: "Orthopedic trauma; head injury; accident and emergency",
+          equipment: "Operating theatre, ambulance",
+          description: "Regional trauma care facility with emergency ward."
+        }
+      },
+      {
+        id: "vf-006",
+        name: "Lakeview Diagnostic Hub",
+        type: "Diagnostic center",
+        city: "Pune",
+        state: "Maharashtra",
+        fields: {
+          capability: "Diagnostic imaging, outpatient consultation",
+          specialties: "Radiology; pathology",
+          equipment: "CT, ultrasound",
+          description: "No inpatient emergency, ICU, maternity, oncology, trauma, or NICU claim found."
+        }
+      }
+    ];
+
+    let selectedFacilityId = facilities[0].id;
+    let selectedCapability = "icu";
+
+    function setTheme(theme) {
+      const resolvedTheme = theme === "light" ? "light" : "dark";
+      document.documentElement.dataset.theme = resolvedTheme;
+      localStorage.setItem("facilityTrustDeskTheme", resolvedTheme);
+      document.querySelectorAll("[data-theme-option]").forEach(button => {
+        const isActive = button.dataset.themeOption === resolvedTheme;
+        button.classList.toggle("active", isActive);
+        button.setAttribute("aria-pressed", String(isActive));
+      });
+    }
+
+    function normalizeText(value) {
+      return String(value || "")
+        .replace(/([a-z])([A-Z])/g, "$1 $2")
+        .replace(/[_\-/]+/g, " ")
+        .replace(/\s+/g, " ")
+        .toLowerCase()
+        .trim();
+    }
+
+    function fieldConfidence(field) {
+      if (highConfidenceFields.has(field)) return "high";
+      if (mediumConfidenceFields.has(field)) return "medium";
+      return "low";
+    }
+
+    function evidenceStrength(field, ruleStrength) {
+      if (ruleStrength === "suspicious") return "suspicious";
+      if (ruleStrength === "strong" && ["high", "medium"].includes(fieldConfidence(field))) return "strong";
+      return "weak";
+    }
+
+    function scoreFor(strength) {
+      if (strength === "strong") return 3;
+      if (strength === "weak") return 1;
+      return 0;
+    }
+
+    function cappedScore(items) {
+      return Math.min(maxScore, items.reduce((sum, item) => sum + item.score, 0));
+    }
+
+    function findEvidence(record) {
+      const evidence = [];
+      const seen = new Set();
+      Object.entries(record.fields).forEach(([field, rawText]) => {
+        const text = normalizeText(rawText);
+        if (!text) return;
+        rules.forEach(([capability, pattern, ruleStrength, reason]) => {
+          if (!pattern.test(text)) return;
+          const key = `${field}|${capability}|${reason}`;
+          if (seen.has(key)) return;
+          seen.add(key);
+          const strength = evidenceStrength(field, ruleStrength);
+          evidence.push({
+            capability,
+            source_field: field,
+            matched_text: String(rawText).slice(0, 220),
+            match_strength: strength,
+            evidence_reason: `${reason} in ${field}`,
+            score: scoreFor(strength)
+          });
+        });
+      });
+      return evidence;
+    }
+
+    function trustSignal(items) {
+      if (!items.length) return "no claim";
+      const strongItems = items.filter(item => item.match_strength === "strong");
+      const strongSourceFields = new Set(strongItems.map(item => item.source_field));
+      const score = cappedScore(items);
+      if (strongSourceFields.size >= 2) return "strong evidence";
+      if (strongItems.length >= 1 || score >= 2) return "partial evidence";
+      return "weak evidence";
+    }
+
+    function buildRows(facility) {
+      const evidence = findEvidence(facility);
+      return capabilities.map(capability => {
+        const items = evidence.filter(item => item.capability === capability);
+        const signal = trustSignal(items);
+        const strongCount = items.filter(item => item.match_strength === "strong").length;
+        const weakCount = items.filter(item => item.match_strength === "weak").length;
+        const suspiciousCount = items.filter(item => item.match_strength === "suspicious").length;
+        const score = cappedScore(items);
+        return {
+          facility,
+          capability,
+          trust_signal: signal,
+          score,
+          evidence_count: items.length,
+          strong_count: strongCount,
+          weak_count: weakCount,
+          suspicious_count: suspiciousCount,
+          evidence: items,
+          explanation: items.length
+            ? `Found ${items.length} evidence match(es): ${strongCount} strong, ${weakCount} weak, ${suspiciousCount} suspicious.`
+            : `No internal evidence found for ${capability}.`
+        };
+      });
+    }
+
+    function allRows() {
+      return facilities.flatMap(buildRows);
+    }
+
+    function formatCapability(value) {
+      return value.toUpperCase();
+    }
+
+    function signalPill(signal) {
+      return `<span class="signal ${signalClass[signal]}">${signal}</span>`;
+    }
+
+    function getFilters() {
+      return {
+        search: document.getElementById("search").value.trim().toLowerCase(),
+        state: document.getElementById("stateFilter").value,
+        capability: document.getElementById("capabilityFilter").value,
+        signal: document.getElementById("signalFilter").value
+      };
+    }
+
+    function filteredRows() {
+      const filters = getFilters();
+      return allRows().filter(row => {
+        const haystack = [
+          row.facility.name,
+          row.facility.city,
+          row.facility.state,
+          row.facility.type,
+          row.capability,
+          row.trust_signal,
+          ...row.evidence.map(item => `${item.source_field} ${item.matched_text} ${item.evidence_reason}`)
+        ].join(" ").toLowerCase();
+        if (filters.search && !haystack.includes(filters.search)) return false;
+        if (filters.state !== "all" && row.facility.state !== filters.state) return false;
+        if (filters.capability !== "all" && row.capability !== filters.capability) return false;
+        if (filters.signal !== "all" && row.trust_signal !== filters.signal) return false;
+        return true;
+      });
+    }
+
+    function facilitiesFromRows(rows) {
+      const ids = new Set(rows.map(row => row.facility.id));
+      return facilities.filter(facility => ids.has(facility.id));
+    }
+
+    function worstSignal(rows) {
+      return rows.reduce((worst, row) => signalOrder[row.trust_signal] < signalOrder[worst] ? row.trust_signal : worst, "no claim");
+    }
+
+    function renderMetrics(rows) {
+      document.getElementById("metricFacilities").textContent = new Set(rows.map(row => row.facility.id)).size;
+      document.getElementById("metricStrong").textContent = rows.filter(row => row.trust_signal === "strong evidence").length;
+      document.getElementById("metricReview").textContent = rows.filter(row => ["weak evidence", "partial evidence"].includes(row.trust_signal)).length;
+      document.getElementById("metricNone").textContent = rows.filter(row => row.trust_signal === "no claim").length;
+    }
+
+    function renderFacilityList(rows) {
+      const list = document.getElementById("facilityList");
+      const matchingFacilities = facilitiesFromRows(rows)
+        .map(facility => ({ facility, rows: buildRows(facility) }))
+        .sort((a, b) => signalOrder[worstSignal(a.rows)] - signalOrder[worstSignal(b.rows)]);
+
+      document.getElementById("facilityCount").textContent = matchingFacilities.length;
+
+      if (!matchingFacilities.length) {
+        selectedFacilityId = null;
+      }
+
+      if (!matchingFacilities.some(item => item.facility.id === selectedFacilityId) && matchingFacilities.length) {
+        selectedFacilityId = matchingFacilities[0].facility.id;
+      }
+
+      list.innerHTML = matchingFacilities.map(({ facility, rows: facilityRows }) => {
+        const visibleSignals = facilityRows
+          .filter(row => row.trust_signal !== "no claim")
+          .slice(0, 3)
+          .map(row => `<span class="signal ${signalClass[row.trust_signal]}">${formatCapability(row.capability)}</span>`)
+          .join("") || `<span class="signal none">No claim</span>`;
+        return `
+          <button class="facility-row ${facility.id === selectedFacilityId ? "active" : ""}" type="button" data-facility-id="${facility.id}">
+            <strong>${facility.name}</strong>
+            <span class="muted">${facility.city}, ${facility.state} | ${facility.type}</span>
+            <span class="mini-signals">${visibleSignals}</span>
+          </button>
+        `;
+      }).join("") || `<div class="evidence-empty">No facilities match the current filters.</div>`;
+
+      list.querySelectorAll("[data-facility-id]").forEach(button => {
+        button.addEventListener("click", () => {
+          selectedFacilityId = button.dataset.facilityId;
+          selectedCapability = document.getElementById("capabilityFilter").value === "all"
+            ? "icu"
+            : document.getElementById("capabilityFilter").value;
+          render();
+        });
+      });
+    }
+
+    function renderDetail() {
+      const facility = facilities.find(item => item.id === selectedFacilityId);
+      if (!facility) {
+        document.getElementById("detailName").textContent = "No matching facility";
+        document.getElementById("detailMeta").textContent = "Adjust filters to restore the evidence matrix.";
+        document.getElementById("detailPrimarySignal").outerHTML = signalPill("no claim").replace("<span", '<span id="detailPrimarySignal"');
+        document.getElementById("matrixBody").innerHTML = "";
+        document.getElementById("evidenceHint").textContent = "No selected capability";
+        document.getElementById("evidenceBody").innerHTML = `<div class="evidence-empty">No matched rows for the current filters.</div>`;
+        return;
+      }
+      const rows = buildRows(facility);
+      const primary = worstSignal(rows);
+      document.getElementById("detailName").textContent = facility.name;
+      document.getElementById("detailMeta").textContent = `${facility.city}, ${facility.state} | ${facility.type}`;
+      document.getElementById("detailPrimarySignal").outerHTML = signalPill(primary).replace("<span", '<span id="detailPrimarySignal"');
+
+      document.getElementById("matrixBody").innerHTML = rows.map(row => `
+        <tr data-capability="${row.capability}" style="cursor: pointer">
+          <td><strong>${formatCapability(row.capability)}</strong></td>
+          <td>${signalPill(row.trust_signal)}</td>
+          <td>
+            ${row.score} / ${maxScore}
+            <div class="score-bar" aria-hidden="true"><span style="width: ${row.score / maxScore * 100}%"></span></div>
+          </td>
+          <td>${row.explanation}</td>
+        </tr>
+      `).join("");
+
+      document.querySelectorAll("#matrixBody tr").forEach(row => {
+        row.addEventListener("click", () => {
+          selectedCapability = row.dataset.capability;
+          renderEvidence();
+        });
+      });
+      renderEvidence();
+    }
+
+    function renderEvidence() {
+      const facility = facilities.find(item => item.id === selectedFacilityId);
+      const row = buildRows(facility).find(item => item.capability === selectedCapability) || buildRows(facility)[0];
+      selectedCapability = row.capability;
+      document.getElementById("evidenceHint").textContent = `${facility.name} | ${formatCapability(row.capability)} | ${row.trust_signal}`;
+
+      if (!row.evidence.length) {
+        document.getElementById("evidenceBody").innerHTML = `<div class="evidence-empty">No matched internal evidence for this facility and capability.</div>`;
+        return;
+      }
+
+      document.getElementById("evidenceBody").innerHTML = `
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 18%">Source field</th>
+              <th style="width: 18%">Strength</th>
+              <th style="width: 24%">Reason</th>
+              <th>Matched text</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${row.evidence.map(item => `
+              <tr>
+                <td>${item.source_field}</td>
+                <td>${signalPill(item.match_strength === "strong" ? "strong evidence" : "weak evidence")}</td>
+                <td>${item.evidence_reason}</td>
+                <td>${item.matched_text}</td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    }
+
+    function renderFilterOptions() {
+      const stateFilter = document.getElementById("stateFilter");
+      const capabilityFilter = document.getElementById("capabilityFilter");
+      [...new Set(facilities.map(facility => facility.state))].sort().forEach(state => {
+        stateFilter.insertAdjacentHTML("beforeend", `<option value="${state}">${state}</option>`);
+      });
+      capabilities.forEach(capability => {
+        capabilityFilter.insertAdjacentHTML("beforeend", `<option value="${capability}">${formatCapability(capability)}</option>`);
+      });
+    }
+
+    function render() {
+      const rows = filteredRows();
+      renderMetrics(rows);
+      renderFacilityList(rows);
+      renderDetail();
+    }
+
+    function showToast(message) {
+      const toast = document.getElementById("toast");
+      toast.textContent = message;
+      toast.classList.add("show");
+      window.setTimeout(() => toast.classList.remove("show"), 1800);
+    }
+
+    document.getElementById("reviewButton").addEventListener("click", () => {
+      document.getElementById("signalFilter").value = "weak evidence";
+      render();
+      showToast("Flagged review queue active");
+    });
+    document.getElementById("resetButton").addEventListener("click", () => {
+      document.getElementById("search").value = "";
+      document.getElementById("stateFilter").value = "all";
+      document.getElementById("capabilityFilter").value = "all";
+      document.getElementById("signalFilter").value = "all";
+      selectedFacilityId = facilities[0].id;
+      selectedCapability = "icu";
+      render();
+      showToast("Filters reset");
+    });
+    ["search", "stateFilter", "capabilityFilter", "signalFilter"].forEach(id => {
+      document.getElementById(id).addEventListener("input", render);
+      document.getElementById(id).addEventListener("change", render);
+    });
+    document.querySelectorAll("[data-theme-option]").forEach(button => {
+      button.addEventListener("click", () => setTheme(button.dataset.themeOption));
+    });
+
+    setTheme(localStorage.getItem("facilityTrustDeskTheme") || "dark");
+    renderFilterOptions();
+    render();
+  </script>
+</body>
+</html>

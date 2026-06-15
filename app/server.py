@@ -1,0 +1,841 @@
+from __future__ import annotations
+
+import math
+import logging
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SRC_PATH = PROJECT_ROOT / "src"
+if SRC_PATH.exists():
+    sys.path.insert(0, str(SRC_PATH))
+
+from facilities_tracker.capabilities import CAPABILITIES as TRACKED_CAPABILITIES  # noqa: E402
+from facilities_tracker.capabilities import EVIDENCE_FIELDS  # noqa: E402
+from facilities_tracker.capabilities import MAX_SCORE, capped_score, find_evidence, trust_signal  # noqa: E402
+
+
+logging.basicConfig(level=os.environ.get("TRUST_DESK_LOG_LEVEL", "INFO").upper())
+logger = logging.getLogger("facility_trust_desk")
+
+DEFAULT_CATALOG = "databricks_virtue_foundation_dataset_dais_2026"
+DEFAULT_SCHEMA = "virtue_foundation_dataset"
+FACILITIES_TABLE = "facilities"
+PINCODE_TABLE = "india_post_pincode_directory"
+NFHS_TABLE = "nfhs_5_district_health_indicators"
+SOURCE_TABLE_ENV_VARS = {
+    FACILITIES_TABLE: "TRUST_DESK_FACILITIES_TABLE",
+    PINCODE_TABLE: "TRUST_DESK_PINCODE_TABLE",
+    NFHS_TABLE: "TRUST_DESK_NFHS_TABLE",
+}
+FACILITY_SOURCE_COLUMNS = (
+    "unique_id",
+    "id",
+    "facility_id",
+    "facilityId",
+    "name",
+    "facility_name",
+    "facilityName",
+    "organization_type",
+    "organizationType",
+    "type",
+    "facilityTypeId",
+    "facility_type_id",
+    "facility_type",
+    "address_city",
+    "city",
+    "town",
+    "address_stateOrRegion",
+    "address_state",
+    "state",
+    "state_name",
+    "address_zipOrPostcode",
+    "address_zip_or_postcode",
+    "postcode",
+    "postal_code",
+    "pincode",
+    "pin_code",
+    *EVIDENCE_FIELDS,
+)
+PINCODE_SOURCE_COLUMNS = (
+    "pincode",
+    "pin_code",
+    "pinCode",
+    "postal_code",
+    "postcode",
+    "district",
+    "district_name",
+    "districtname",
+    "state",
+    "state_name",
+    "statename",
+)
+NFHS_SOURCE_COLUMNS = (
+    "district",
+    "district_name",
+    "districtname",
+    "state",
+    "state_name",
+    "statename",
+)
+
+TRUST_COLUMNS = [
+    "unique_id",
+    "name",
+    "organization_type",
+    "facilityTypeId",
+    "address_city",
+    "address_stateOrRegion",
+    "address_zipOrPostcode",
+    "capability",
+    "trust_signal",
+    "score",
+    "evidence_count",
+    "strong_evidence_count",
+    "weak_evidence_count",
+    "suspicious_evidence_count",
+    "trust_explanation",
+    "search_text",
+]
+EVIDENCE_COLUMNS = [
+    "unique_id",
+    "capability",
+    "source_field",
+    "matched_text",
+    "match_strength",
+    "evidence_reason",
+    "score",
+]
+LAST_LOAD_DEBUG: dict[str, Any] = {
+    "mode": "not_loaded",
+    "message": "Data has not been requested yet.",
+}
+
+
+app = FastAPI(title="Facility Trust Desk")
+
+
+def _quote_identifier_part(part: str) -> str:
+    return f"`{part.replace('`', '``')}`"
+
+
+def _full_table_name(table_name: str) -> str:
+    return ".".join(_quote_identifier_part(part) for part in table_name.split("."))
+
+
+def _table_name(table: str) -> str:
+    catalog = os.environ.get("TRUST_DESK_CATALOG", DEFAULT_CATALOG)
+    schema = os.environ.get("TRUST_DESK_SCHEMA", DEFAULT_SCHEMA)
+    return _full_table_name(f"{catalog}.{schema}.{table}")
+
+
+def _source_table_name(table: str) -> str:
+    configured = os.environ.get(SOURCE_TABLE_ENV_VARS[table])
+    return _full_table_name(configured) if configured else _table_name(table)
+
+
+def _databricks_host() -> str | None:
+    host = os.environ.get("DATABRICKS_HOST") or os.environ.get("TRUST_DESK_DATABRICKS_HOST")
+    if host:
+        return host.replace("https://", "").rstrip("/")
+
+    try:
+        from databricks.sdk.core import Config
+    except ImportError:
+        return None
+
+    try:
+        config = Config()
+    except Exception:
+        return None
+
+    if config.host:
+        return config.host.replace("https://", "").rstrip("/")
+    return None
+
+
+def _warehouse_http_path() -> str | None:
+    explicit_http_path = os.environ.get("DATABRICKS_HTTP_PATH")
+    if explicit_http_path:
+        return explicit_http_path
+    warehouse_id = os.environ.get("TRUST_DESK_WAREHOUSE_ID")
+    if warehouse_id:
+        return f"/sql/1.0/warehouses/{warehouse_id}"
+    return None
+
+
+def _warehouse_id() -> str | None:
+    warehouse_id = os.environ.get("TRUST_DESK_WAREHOUSE_ID")
+    if warehouse_id:
+        return warehouse_id
+    http_path = os.environ.get("DATABRICKS_HTTP_PATH", "")
+    marker = "/sql/1.0/warehouses/"
+    if marker in http_path:
+        return http_path.split(marker, 1)[1].strip("/")
+    return None
+
+
+def _sql_configured() -> bool:
+    return bool(_databricks_host() and (_warehouse_http_path() or _warehouse_id()))
+
+
+def _set_load_debug(**updates: Any) -> None:
+    LAST_LOAD_DEBUG.clear()
+    LAST_LOAD_DEBUG.update({"updated_at_unix": round(time.time(), 3), **updates})
+
+
+def _sql_preview(sql_text: str) -> str:
+    return " ".join(sql_text.split())[:500]
+
+
+def _sdk_credentials_provider(host: str):
+    try:
+        from databricks.sdk.core import Config
+    except ImportError as exc:
+        raise RuntimeError("databricks-sdk is required for Databricks Apps SQL authentication.") from exc
+
+    normalized_host = host if host.startswith("https://") else f"https://{host}"
+    config = Config(host=normalized_host)
+
+    def credentials_provider():
+        return config.authenticate
+
+    return credentials_provider
+
+
+def _workspace_client(host: str):
+    try:
+        from databricks.sdk import WorkspaceClient
+    except ImportError as exc:
+        raise RuntimeError("databricks-sdk is required for Databricks Apps SQL execution.") from exc
+
+    normalized_host = host if host.startswith("https://") else f"https://{host}"
+    token = os.environ.get("DATABRICKS_TOKEN")
+    if token:
+        return WorkspaceClient(host=normalized_host, token=token)
+    return WorkspaceClient(host=normalized_host)
+
+
+def _statement_error_message(response: Any) -> str:
+    status = getattr(response, "status", None)
+    error = getattr(status, "error", None)
+    if error is None:
+        return "Statement execution failed."
+    message = getattr(error, "message", None)
+    error_code = getattr(error, "error_code", None)
+    return f"{error_code}: {message}" if error_code else str(message or error)
+
+
+def _statement_response_to_dataframe(response: Any) -> pd.DataFrame:
+    manifest = getattr(response, "manifest", None)
+    result = getattr(response, "result", None)
+    schema = getattr(manifest, "schema", None)
+    columns = getattr(schema, "columns", None) or []
+    column_names = [getattr(column, "name", None) or f"column_{index}" for index, column in enumerate(columns)]
+    data_array = getattr(result, "data_array", None) or []
+    return pd.DataFrame(data_array, columns=column_names)
+
+
+def _query_with_statement_execution(sql_text: str) -> pd.DataFrame:
+    host = _databricks_host()
+    warehouse_id = _warehouse_id()
+    if not host or not warehouse_id:
+        raise RuntimeError("Set DATABRICKS_HOST and TRUST_DESK_WAREHOUSE_ID or DATABRICKS_HTTP_PATH.")
+
+    try:
+        from databricks.sdk.service import sql as sdk_sql
+    except ImportError as exc:
+        raise RuntimeError("databricks-sdk SQL service is not installed.") from exc
+
+    client = _workspace_client(host)
+    preview = _sql_preview(sql_text)
+    catalog = os.environ.get("TRUST_DESK_CATALOG", DEFAULT_CATALOG)
+    schema = os.environ.get("TRUST_DESK_SCHEMA", DEFAULT_SCHEMA)
+    wait_timeout = os.environ.get("TRUST_DESK_SQL_WAIT_TIMEOUT", "30s")
+    poll_timeout_seconds = float(os.environ.get("TRUST_DESK_SQL_POLL_TIMEOUT_SECONDS", "120"))
+    logger.info(
+        "statement_start host=%s warehouse_id=%s catalog=%s schema=%s wait_timeout=%s sql=%s",
+        host,
+        warehouse_id,
+        catalog,
+        schema,
+        wait_timeout,
+        preview,
+    )
+    started = time.perf_counter()
+    response = client.statement_execution.execute_statement(
+        sql_text,
+        warehouse_id,
+        catalog=catalog,
+        schema=schema,
+        disposition=sdk_sql.Disposition.INLINE,
+        format=sdk_sql.Format.JSON_ARRAY,
+        on_wait_timeout=sdk_sql.ExecuteStatementRequestOnWaitTimeout.CONTINUE,
+        wait_timeout=wait_timeout,
+    )
+    terminal_states = {
+        sdk_sql.StatementState.CANCELED,
+        sdk_sql.StatementState.CLOSED,
+        sdk_sql.StatementState.FAILED,
+        sdk_sql.StatementState.SUCCEEDED,
+    }
+
+    while getattr(getattr(response, "status", None), "state", None) not in terminal_states:
+        if time.perf_counter() - started > poll_timeout_seconds:
+            raise RuntimeError(f"Timed out waiting for SQL statement after {poll_timeout_seconds} seconds: {preview}")
+        time.sleep(1)
+        response = client.statement_execution.get_statement(response.statement_id)
+
+    state = getattr(getattr(response, "status", None), "state", None)
+    if state != sdk_sql.StatementState.SUCCEEDED:
+        raise RuntimeError(_statement_error_message(response))
+
+    df = _statement_response_to_dataframe(response)
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+    logger.info("statement_done rows=%s elapsed_ms=%s sql=%s", len(df), elapsed_ms, preview)
+    return df
+
+
+def _query_with_sql_connector(sql_text: str) -> pd.DataFrame:
+    try:
+        from databricks import sql
+    except ImportError as exc:
+        raise RuntimeError("databricks-sql-connector is not installed.") from exc
+
+    host = _databricks_host()
+    token = os.environ.get("DATABRICKS_TOKEN")
+    http_path = _warehouse_http_path()
+    if not host or not http_path:
+        raise RuntimeError("Set DATABRICKS_HOST and TRUST_DESK_WAREHOUSE_ID or DATABRICKS_HTTP_PATH.")
+
+    auth_mode = "token" if token else "sdk"
+    preview = _sql_preview(sql_text)
+    logger.info("query_start auth_mode=%s host=%s http_path=%s sql=%s", auth_mode, host, http_path, preview)
+    started = time.perf_counter()
+    if token:
+        connection_args = {"server_hostname": host, "http_path": http_path, "access_token": token}
+    else:
+        connection_args = {"server_hostname": host, "http_path": http_path, "credentials_provider": _sdk_credentials_provider(host)}
+
+    try:
+        with sql.connect(**connection_args) as connection:
+            df = pd.read_sql(sql_text, connection)
+    except Exception:
+        logger.exception("query_failed auth_mode=%s sql=%s", auth_mode, preview)
+        raise
+
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+    logger.info("query_done auth_mode=%s rows=%s elapsed_ms=%s sql=%s", auth_mode, len(df), elapsed_ms, preview)
+    return df
+
+
+def _query(sql_text: str) -> pd.DataFrame:
+    query_mode = os.environ.get("TRUST_DESK_QUERY_MODE", "statement_execution").strip().lower()
+    if query_mode == "sql_connector":
+        return _query_with_sql_connector(sql_text)
+    if query_mode == "auto":
+        try:
+            return _query_with_statement_execution(sql_text)
+        except Exception:
+            logger.exception("statement_execution_failed_falling_back_to_sql_connector")
+            return _query_with_sql_connector(sql_text)
+
+    return _query_with_statement_execution(sql_text)
+
+
+def _local_export_path() -> Path:
+    return PROJECT_ROOT / "local_exports" / "facilities.csv"
+
+
+def _local_fallback() -> tuple[pd.DataFrame, pd.DataFrame]:
+    export_path = _local_export_path()
+    if not export_path.exists():
+        logger.warning("local_fallback_missing path=%s", export_path)
+        _set_load_debug(
+            mode="local_fallback",
+            message="SQL was not configured and local fallback CSV was not found.",
+            local_export_path=str(export_path),
+            trust_rows=0,
+            evidence_rows=0,
+        )
+        return pd.DataFrame(columns=TRUST_COLUMNS), pd.DataFrame(columns=EVIDENCE_COLUMNS)
+
+    logger.info("local_fallback_start path=%s", export_path)
+    facilities = pd.read_csv(export_path, low_memory=False).head(500)
+    evidence_rows: list[dict[str, Any]] = []
+    trust_rows: list[dict[str, Any]] = []
+
+    for record in facilities.to_dict("records"):
+        by_capability: dict[str, list[dict[str, Any]]] = {capability: [] for capability in TRACKED_CAPABILITIES}
+        for item in find_evidence(record):
+            row = {
+                "unique_id": record.get("unique_id"),
+                "name": record.get("name"),
+                "organization_type": record.get("organization_type"),
+                "facilityTypeId": record.get("facilityTypeId"),
+                "address_city": record.get("address_city"),
+                "address_stateOrRegion": record.get("address_stateOrRegion"),
+                "address_zipOrPostcode": record.get("address_zipOrPostcode"),
+                **item,
+            }
+            evidence_rows.append(row)
+            by_capability[item["capability"]].append(item)
+
+        for capability, items in by_capability.items():
+            strong_count = sum(1 for item in items if item["match_strength"] == "strong")
+            weak_count = sum(1 for item in items if item["match_strength"] == "weak")
+            suspicious_count = sum(1 for item in items if item["match_strength"] == "suspicious")
+            trust_rows.append(
+                {
+                    "unique_id": record.get("unique_id"),
+                    "name": record.get("name"),
+                    "organization_type": record.get("organization_type"),
+                    "facilityTypeId": record.get("facilityTypeId"),
+                    "address_city": record.get("address_city"),
+                    "address_stateOrRegion": record.get("address_stateOrRegion"),
+                    "address_zipOrPostcode": record.get("address_zipOrPostcode"),
+                    "capability": capability,
+                    "trust_signal": trust_signal(items),
+                    "score": capped_score(items),
+                    "evidence_count": len(items),
+                    "strong_evidence_count": strong_count,
+                    "weak_evidence_count": weak_count,
+                    "suspicious_evidence_count": suspicious_count,
+                    "trust_explanation": (
+                        f"Found {len(items)} local evidence match(es), including {strong_count} strong match(es)."
+                        if items
+                        else f"No internal evidence found for {capability}."
+                    ),
+                }
+            )
+
+    trust_df = pd.DataFrame(trust_rows, columns=TRUST_COLUMNS)
+    evidence_df = pd.DataFrame(evidence_rows, columns=EVIDENCE_COLUMNS)
+    logger.info("local_fallback_done facilities=%s trust_rows=%s evidence_rows=%s", len(facilities), len(trust_df), len(evidence_df))
+    _set_load_debug(
+        mode="local_fallback",
+        message="Loaded data from local fallback CSV.",
+        local_export_path=str(export_path),
+        source_facility_rows=len(facilities),
+        trust_rows=len(trust_df),
+        evidence_rows=len(evidence_df),
+    )
+    return trust_df, evidence_df
+
+
+def _normalized_column_name(name: str) -> str:
+    return "".join(character for character in str(name).lower() if character.isalnum())
+
+
+def _column_by_name(df: pd.DataFrame, candidates: tuple[str, ...]) -> str | None:
+    if df.empty:
+        return None
+    normalized = {_normalized_column_name(column): column for column in df.columns}
+    for candidate in candidates:
+        column = normalized.get(_normalized_column_name(candidate))
+        if column:
+            return column
+    return None
+
+
+def _prefixed_columns(df: pd.DataFrame, prefix: str, exclude: set[str]) -> pd.DataFrame:
+    renamed = df.copy()
+    renamed = renamed.rename(columns={column: f"{prefix}_{column}" for column in renamed.columns if column not in exclude})
+    return renamed
+
+
+def _unique_candidates(candidates: tuple[str, ...]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    unique: list[str] = []
+    for candidate in candidates:
+        normalized = _normalized_column_name(candidate)
+        if normalized in seen:
+            continue
+        seen.add(normalized)
+        unique.append(candidate)
+    return tuple(unique)
+
+
+def _quote_column(column: str) -> str:
+    return f"`{column.replace('`', '``')}`"
+
+
+def _available_table_columns(table_name: str) -> list[str]:
+    described = _query(f"DESCRIBE TABLE {table_name}")
+    if described.empty:
+        return []
+    col_name_column = _column_by_name(described, ("col_name", "column_name", "name"))
+    if not col_name_column:
+        return []
+    columns: list[str] = []
+    for value in described[col_name_column].dropna().astype(str):
+        value = value.strip()
+        if not value or value.startswith("#"):
+            continue
+        columns.append(value)
+    return columns
+
+
+def _matching_columns(available_columns: list[str], candidates: tuple[str, ...]) -> list[str]:
+    by_normalized = {_normalized_column_name(column): column for column in available_columns}
+    selected: list[str] = []
+    for candidate in _unique_candidates(candidates):
+        column = by_normalized.get(_normalized_column_name(candidate))
+        if column and column not in selected:
+            selected.append(column)
+    return selected
+
+
+def _load_projected_table(table_name: str, candidates: tuple[str, ...], *, limit: int | None = None) -> pd.DataFrame:
+    available_columns = _available_table_columns(table_name)
+    selected_columns = _matching_columns(available_columns, candidates)
+    if not selected_columns:
+        logger.warning("projected_table_no_matching_columns table=%s available_columns=%s", table_name, available_columns)
+        return pd.DataFrame()
+
+    sql_text = f"SELECT {', '.join(_quote_column(column) for column in selected_columns)} FROM {table_name}"
+    if limit is not None:
+        sql_text = f"{sql_text} LIMIT {limit}"
+    logger.info("projected_table_query table=%s columns=%s limit=%s", table_name, selected_columns, limit)
+    return _query(sql_text)
+
+
+def _enrich_with_pincode(facilities: pd.DataFrame, pincode: pd.DataFrame) -> pd.DataFrame:
+    facility_pin_column = _column_by_name(
+        facilities,
+        ("address_zipOrPostcode", "address_zip_or_postcode", "postcode", "postal_code", "postalCode", "pincode", "pin_code"),
+    )
+    pincode_column = _column_by_name(pincode, ("pincode", "pin_code", "pinCode", "postal_code", "postcode"))
+    if not facility_pin_column or not pincode_column:
+        return facilities
+
+    left = facilities.copy()
+    right = pincode.copy()
+    left["_join_pincode"] = left[facility_pin_column].astype(str).str.strip()
+    right["_join_pincode"] = right[pincode_column].astype(str).str.strip()
+    right = _prefixed_columns(right, "pincode", {"_join_pincode"})
+    return left.merge(right, on="_join_pincode", how="left").drop(columns=["_join_pincode"], errors="ignore")
+
+
+def _enrich_with_nfhs(facilities: pd.DataFrame, nfhs: pd.DataFrame) -> pd.DataFrame:
+    facility_district_column = _column_by_name(
+        facilities,
+        (
+            "pincode_district",
+            "pincode_districtname",
+            "pincode_district_name",
+            "district",
+            "district_name",
+            "address_district",
+            "address_city",
+        ),
+    )
+    nfhs_district_column = _column_by_name(nfhs, ("district", "district_name", "districtname"))
+    if not facility_district_column or not nfhs_district_column:
+        return facilities
+
+    facility_state_column = _column_by_name(
+        facilities,
+        ("pincode_state", "pincode_statename", "pincode_state_name", "address_stateOrRegion", "state", "state_name"),
+    )
+    nfhs_state_column = _column_by_name(nfhs, ("state", "state_name", "statename"))
+    left = facilities.copy()
+    right = nfhs.copy()
+    left["_join_district"] = left[facility_district_column].astype(str).str.lower().str.strip()
+    right["_join_district"] = right[nfhs_district_column].astype(str).str.lower().str.strip()
+    join_columns = ["_join_district"]
+
+    if facility_state_column and nfhs_state_column:
+        left["_join_state"] = left[facility_state_column].astype(str).str.lower().str.strip()
+        right["_join_state"] = right[nfhs_state_column].astype(str).str.lower().str.strip()
+        join_columns.append("_join_state")
+
+    right = _prefixed_columns(right, "nfhs", set(join_columns))
+    return left.merge(right, on=join_columns, how="left").drop(columns=join_columns, errors="ignore")
+
+
+def _coalesce(record: dict[str, Any], *field_names: str) -> Any:
+    normalized = {_normalized_column_name(key): value for key, value in record.items()}
+    for field_name in field_names:
+        value = normalized.get(_normalized_column_name(field_name))
+        if _clean_value(value) is not None:
+            return value
+    return None
+
+
+def _source_search_text(record: dict[str, Any]) -> str:
+    values: list[str] = []
+    for key, value in record.items():
+        if not key.startswith(("pincode_", "nfhs_")):
+            continue
+        cleaned = _clean_value(value)
+        if cleaned is not None:
+            values.append(str(cleaned))
+    return " ".join(values)
+
+
+def _build_trust_from_facilities(facilities: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    if facilities.empty:
+        return pd.DataFrame(columns=TRUST_COLUMNS), pd.DataFrame(columns=EVIDENCE_COLUMNS)
+
+    evidence_rows: list[dict[str, Any]] = []
+    trust_rows: list[dict[str, Any]] = []
+
+    for record in facilities.to_dict("records"):
+        facility = {
+            "unique_id": _coalesce(record, "unique_id", "id", "facility_id", "facilityId"),
+            "name": _coalesce(record, "name", "facility_name", "facilityName"),
+            "organization_type": _coalesce(record, "organization_type", "organizationType", "type"),
+            "facilityTypeId": _coalesce(record, "facilityTypeId", "facility_type_id", "facility_type"),
+            "address_city": _coalesce(record, "address_city", "city", "town", "pincode_district", "pincode_districtname"),
+            "address_stateOrRegion": _coalesce(
+                record, "address_stateOrRegion", "address_state", "state", "state_name", "pincode_state", "pincode_statename"
+            ),
+            "address_zipOrPostcode": _coalesce(
+                record, "address_zipOrPostcode", "address_zip_or_postcode", "postcode", "postal_code", "pincode", "pin_code"
+            ),
+        }
+        if not facility["unique_id"]:
+            facility["unique_id"] = f"{facility['name'] or 'facility'}-{facility['address_zipOrPostcode'] or len(trust_rows)}"
+
+        by_capability: dict[str, list[dict[str, Any]]] = {capability: [] for capability in TRACKED_CAPABILITIES}
+        for item in find_evidence(record):
+            evidence_row = {**facility, **item}
+            evidence_rows.append(evidence_row)
+            by_capability[item["capability"]].append(item)
+
+        source_search_text = _source_search_text(record)
+        for capability, items in by_capability.items():
+            strong_count = sum(1 for item in items if item["match_strength"] == "strong")
+            weak_count = sum(1 for item in items if item["match_strength"] == "weak")
+            suspicious_count = sum(1 for item in items if item["match_strength"] == "suspicious")
+            trust_rows.append(
+                {
+                    **facility,
+                    "capability": capability,
+                    "trust_signal": trust_signal(items),
+                    "score": capped_score(items),
+                    "evidence_count": len(items),
+                    "strong_evidence_count": strong_count,
+                    "weak_evidence_count": weak_count,
+                    "suspicious_evidence_count": suspicious_count,
+                    "trust_explanation": (
+                        f"Found {len(items)} Unity Catalog evidence match(es), including {strong_count} strong match(es)."
+                        if items
+                        else f"No internal evidence found for {capability}."
+                    ),
+                    "search_text": source_search_text,
+                }
+            )
+
+    return pd.DataFrame(trust_rows, columns=TRUST_COLUMNS), pd.DataFrame(evidence_rows, columns=EVIDENCE_COLUMNS)
+
+
+def _load_unity_catalog_sources() -> tuple[pd.DataFrame, pd.DataFrame]:
+    row_limit = int(os.environ.get("TRUST_DESK_ROW_LIMIT", "500"))
+    lookup_row_limit = int(os.environ.get("TRUST_DESK_LOOKUP_ROW_LIMIT", "200000"))
+    table_names = {
+        "facilities": _source_table_name(FACILITIES_TABLE),
+        "pincode": _source_table_name(PINCODE_TABLE),
+        "nfhs": _source_table_name(NFHS_TABLE),
+    }
+    logger.info("uc_load_start row_limit=%s lookup_row_limit=%s tables=%s", row_limit, lookup_row_limit, table_names)
+    started = time.perf_counter()
+    try:
+        facilities = _load_projected_table(table_names["facilities"], FACILITY_SOURCE_COLUMNS, limit=row_limit)
+        pincode = _load_projected_table(table_names["pincode"], PINCODE_SOURCE_COLUMNS, limit=lookup_row_limit)
+        nfhs = _load_projected_table(table_names["nfhs"], NFHS_SOURCE_COLUMNS, limit=lookup_row_limit)
+    except Exception as exc:
+        _set_load_debug(
+            mode="unity_catalog",
+            message="Unity Catalog query failed.",
+            error=repr(exc),
+            tables=table_names,
+            row_limit=row_limit,
+            lookup_row_limit=lookup_row_limit,
+        )
+        raise
+
+    enriched = _enrich_with_pincode(facilities, pincode)
+    enriched = _enrich_with_nfhs(enriched, nfhs)
+    trust_df, evidence_df = _build_trust_from_facilities(enriched)
+    elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+    logger.info(
+        "uc_load_done facilities=%s pincode=%s nfhs=%s enriched=%s trust_rows=%s evidence_rows=%s elapsed_ms=%s",
+        len(facilities),
+        len(pincode),
+        len(nfhs),
+        len(enriched),
+        len(trust_df),
+        len(evidence_df),
+        elapsed_ms,
+    )
+    _set_load_debug(
+        mode="unity_catalog",
+        message="Loaded data from Unity Catalog source tables.",
+        tables=table_names,
+        row_limit=row_limit,
+        lookup_row_limit=lookup_row_limit,
+        source_facility_rows=len(facilities),
+        pincode_rows=len(pincode),
+        nfhs_rows=len(nfhs),
+        enriched_rows=len(enriched),
+        trust_rows=len(trust_df),
+        evidence_rows=len(evidence_df),
+        elapsed_ms=elapsed_ms,
+    )
+    return trust_df, evidence_df
+
+
+def load_data() -> tuple[pd.DataFrame, pd.DataFrame]:
+    if not _sql_configured():
+        logger.warning(
+            "sql_not_configured host_configured=%s warehouse_configured=%s",
+            bool(_databricks_host()),
+            bool(_warehouse_http_path()),
+        )
+        return _local_fallback()
+
+    return _load_unity_catalog_sources()
+
+
+def _clean_value(value: Any) -> Any:
+    if value is None:
+        return None
+    if isinstance(value, float) and math.isnan(value):
+        return None
+    if isinstance(value, (list, tuple, dict, set)):
+        return value
+    if pd.isna(value):
+        return None
+    return value
+
+
+def _clean_record(record: dict[str, Any], columns: list[str]) -> dict[str, Any]:
+    cleaned = {column: _clean_value(record.get(column)) for column in columns}
+    if cleaned.get("trust_signal") == "weak or suspicious evidence":
+        cleaned["trust_signal"] = "weak evidence"
+    if "score" in cleaned:
+        try:
+            cleaned["score"] = min(MAX_SCORE, int(cleaned.get("score") or 0))
+        except (TypeError, ValueError):
+            cleaned["score"] = 0
+    return cleaned
+
+
+def _records(df: pd.DataFrame, columns: list[str]) -> list[dict[str, Any]]:
+    if df.empty:
+        return []
+    prepared = df.copy()
+    for column in columns:
+        if column not in prepared.columns:
+            prepared[column] = None
+    return [_clean_record(record, columns) for record in prepared[columns].to_dict("records")]
+
+
+def _with_search_text(trust_df: pd.DataFrame, evidence_df: pd.DataFrame) -> pd.DataFrame:
+    prepared = trust_df.copy()
+    if prepared.empty:
+        return prepared
+    if "search_text" not in prepared.columns:
+        prepared["search_text"] = ""
+    if evidence_df.empty:
+        return prepared
+
+    evidence_prepared = evidence_df.copy()
+    for column in EVIDENCE_COLUMNS:
+        if column not in evidence_prepared.columns:
+            evidence_prepared[column] = ""
+    evidence_prepared["search_text"] = (
+        evidence_prepared[["source_field", "matched_text", "evidence_reason"]]
+        .fillna("")
+        .astype(str)
+        .agg(" ".join, axis=1)
+    )
+    grouped = (
+        evidence_prepared.groupby(["unique_id", "capability"], dropna=False)["search_text"]
+        .apply(lambda values: " ".join(value for value in values if value))
+        .reset_index()
+    )
+    return prepared.merge(grouped, on=["unique_id", "capability"], how="left", suffixes=("", "_evidence")).assign(
+        search_text=lambda df: df["search_text_evidence"].fillna(df["search_text"]).fillna("")
+    ).drop(columns=["search_text_evidence"], errors="ignore")
+
+
+@app.get("/api/trust")
+def get_trust() -> list[dict[str, Any]]:
+    try:
+        trust_df, evidence_df = load_data()
+    except Exception as exc:
+        logger.exception("api_trust_failed")
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    records = _records(_with_search_text(trust_df, evidence_df), TRUST_COLUMNS)
+    logger.info("api_trust_done rows=%s debug=%s", len(records), LAST_LOAD_DEBUG)
+    return records
+
+
+@app.get("/api/status")
+def get_status() -> dict[str, Any]:
+    return {
+        "sql_configured": _sql_configured(),
+        "databricks_host_configured": bool(_databricks_host()),
+        "warehouse_configured": bool(_warehouse_http_path()),
+        "using_token_auth": bool(os.environ.get("DATABRICKS_TOKEN")),
+        "using_sdk_auth": not bool(os.environ.get("DATABRICKS_TOKEN")),
+        "tables": {
+            "table": _source_table_name(FACILITIES_TABLE),
+            "table-2": _source_table_name(PINCODE_TABLE),
+            "table-3": _source_table_name(NFHS_TABLE),
+        },
+        "row_limit": int(os.environ.get("TRUST_DESK_ROW_LIMIT", "500")),
+        "last_load": LAST_LOAD_DEBUG,
+    }
+
+
+@app.get("/api/evidence")
+def get_evidence(unique_id: str = Query(...), capability: str = Query(...)) -> list[dict[str, Any]]:
+    try:
+        _, evidence_df = load_data()
+    except Exception as exc:
+        logger.exception("api_evidence_failed unique_id=%s capability=%s", unique_id, capability)
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if evidence_df.empty:
+        logger.info("api_evidence_done unique_id=%s capability=%s rows=0", unique_id, capability)
+        return []
+    filtered = evidence_df[
+        (evidence_df["unique_id"].astype(str) == str(unique_id))
+        & (evidence_df["capability"].astype(str) == str(capability))
+    ]
+    records = _records(filtered, EVIDENCE_COLUMNS)
+    logger.info("api_evidence_done unique_id=%s capability=%s rows=%s", unique_id, capability, len(records))
+    return records
+
+
+FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
+if (FRONTEND_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=FRONTEND_DIST / "assets"), name="assets")
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    index_path = FRONTEND_DIST / "index.html"
+    if index_path.exists():
+        return FileResponse(index_path)
+    return JSONResponse({"message": "Frontend build not found. Run `npm run build` in app/frontend."}, status_code=503)
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def frontend_fallback(full_path: str):
+    requested = FRONTEND_DIST / full_path
+    if requested.is_file():
+        return FileResponse(requested)
+    return index()

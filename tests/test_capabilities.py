@@ -1,0 +1,61 @@
+from facilities_tracker.capabilities import (
+    CAPABILITIES,
+    TRUST_NO_CLAIM,
+    TRUST_PARTIAL,
+    TRUST_STRONG,
+    TRUST_WEAK,
+    capped_score,
+    find_evidence,
+    trust_signal,
+)
+
+
+def _by_capability(record: dict[str, str], capability: str):
+    return [item for item in find_evidence(record) if item["capability"] == capability]
+
+
+def test_tracks_required_capabilities():
+    assert CAPABILITIES == ("icu", "maternity", "emergency", "oncology", "trauma", "nicu")
+
+
+def test_strong_evidence_from_multiple_internal_fields():
+    record = {
+        "name": "City Hospital",
+        "specialties": '["criticalCareMedicine", "emergencyMedicine"]',
+        "equipment": '["Intensive Care Units", "Ventilators"]',
+    }
+
+    evidence = _by_capability(record, "icu")
+
+    assert len(evidence) >= 2
+    assert trust_signal(evidence) == TRUST_STRONG
+
+
+def test_partial_evidence_from_single_explicit_field():
+    record = {"capability": '["10-bed Neonatal Intensive Care Unit (NICU)"]'}
+
+    evidence = _by_capability(record, "nicu")
+
+    assert len(evidence) >= 1
+    assert trust_signal(evidence) == TRUST_PARTIAL
+
+
+def test_weak_evidence_for_non_acute_trauma_context():
+    record = {"description": "Community trauma counseling and mental health support center."}
+
+    evidence = _by_capability(record, "trauma")
+
+    assert len(evidence) >= 1
+    assert trust_signal(evidence) == TRUST_WEAK
+
+
+def test_no_claim_when_no_capability_terms_match():
+    record = {"name": "Sunrise Pharmacy", "description": "Outpatient medicine counter."}
+
+    assert trust_signal(find_evidence(record)) == TRUST_NO_CLAIM
+
+
+def test_score_is_capped_at_six():
+    evidence = [{"score": 3}, {"score": 3}, {"score": 3}, {"score": 1}]
+
+    assert capped_score(evidence) == 6
