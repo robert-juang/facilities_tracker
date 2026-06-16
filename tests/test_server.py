@@ -289,6 +289,7 @@ def test_status_api_reports_sql_configuration_without_secrets(monkeypatch):
     monkeypatch.setenv("DATABRICKS_HOST", "https://example.cloud.databricks.com")
     monkeypatch.setenv("DATABRICKS_HTTP_PATH", "/sql/1.0/warehouses/abc")
     monkeypatch.setenv("DATABRICKS_TOKEN", "secret-token")
+    monkeypatch.setenv("TRUST_DESK_SHOW_DEBUG_ON_EMPTY", "false")
 
     response = TestClient(server.app).get("/api/status")
 
@@ -296,6 +297,7 @@ def test_status_api_reports_sql_configuration_without_secrets(monkeypatch):
     body = response.json()
     assert body["sql_configured"] is True
     assert body["using_token_auth"] is True
+    assert body["show_debug_on_empty"] is False
     assert body["tables"]["table"].endswith(".`facilities`")
     assert "secret-token" not in str(body)
 

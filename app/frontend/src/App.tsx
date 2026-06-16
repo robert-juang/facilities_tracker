@@ -55,6 +55,7 @@ type ApiStatus = {
   using_sdk_auth?: boolean;
   tables?: Record<string, string>;
   row_limit?: number;
+  show_debug_on_empty?: boolean;
   last_load?: Record<string, unknown>;
   [key: string]: unknown;
 };
@@ -134,6 +135,10 @@ function ThemeIcon({ theme }: { theme: Theme }) {
 
 function SignalBadge({ signal }: { signal: string }) {
   return <span className={`signal ${signalClass(signal)}`}>{titleCase(signal || "no claim")}</span>;
+}
+
+function Spinner({ label = "Loading" }: { label?: string }) {
+  return <span className="spinner" role="status" aria-label={label} />;
 }
 
 function CapabilitySignalBadge({ row }: { row: TrustRow }) {
@@ -320,6 +325,7 @@ function App() {
   }, [facilities, selectedFacilityId]);
 
   const selectedFacility = facilities.find((facility) => facility.unique_id === selectedFacilityId) || null;
+  const showDebugOnEmpty = debugStatus?.show_debug_on_empty !== false;
   const selectedRows = useMemo(() => {
     if (!selectedFacility) return [];
     return selectedFacility.rows.slice().sort((left, right) => {
@@ -488,11 +494,20 @@ function App() {
           <div className="rail-head">
             <div>
               <div className="eyebrow">Review queue</div>
-              <div className="muted">{loading ? "Loading trust rows" : "Sorted by claim risk"}</div>
+              <div className="rail-status">
+                {loading && <Spinner label="Loading review queue" />}
+                <span>{loading ? "Loading trust rows" : "Sorted by claim risk"}</span>
+              </div>
             </div>
             <span className="count-pill">{formatCount(facilities.length)}</span>
           </div>
           <div className="facility-list">
+            {loading && !error && (
+              <div className="empty-state loading-state">
+                <Spinner label="Loading trust rows" />
+                Loading trust rows.
+              </div>
+            )}
             {error && (
               <div className="empty-state">
                 Unable to load trust rows: {error}
@@ -502,7 +517,7 @@ function App() {
             {!loading && !error && facilities.length === 0 && (
               <div className="empty-state">
                 No facilities match the current filters.
-                <DebugPanel status={debugStatus} />
+                {showDebugOnEmpty && <DebugPanel status={debugStatus} />}
               </div>
             )}
             {facilities.map((facility) => {

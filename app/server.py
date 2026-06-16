@@ -124,6 +124,13 @@ LAST_LOAD_DEBUG: dict[str, Any] = {
 app = FastAPI(title="Facility Trust Desk")
 
 
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _quote_identifier_part(part: str) -> str:
     return f"`{part.replace('`', '``')}`"
 
@@ -840,6 +847,7 @@ def get_status() -> dict[str, Any]:
             "table-3": _source_table_name(NFHS_TABLE),
         },
         "row_limit": int(os.environ.get("TRUST_DESK_ROW_LIMIT", "500")),
+        "show_debug_on_empty": _env_bool("TRUST_DESK_SHOW_DEBUG_ON_EMPTY", True),
         "last_load": LAST_LOAD_DEBUG,
     }
 

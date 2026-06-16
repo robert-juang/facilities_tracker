@@ -36,3 +36,5 @@ env:
     value: "databricks_virtue_foundation_dataset_dais_2026"
   - name: TRUST_DESK_SCHEMA
     value: "virtue_foundation_dataset"
+  - name: TRUST_DESK_SHOW_DEBUG_ON_EMPTY
+    value: "false"
