@@ -165,6 +165,7 @@ button {
 }
 
 .icon-button,
+.secondary-button,
 .primary-button {
   border: 1px solid var(--line);
   background: var(--button-bg);
@@ -180,6 +181,7 @@ button {
 }
 
 .icon-button:hover,
+.secondary-button:hover,
 .primary-button:hover {
   background: var(--button-hover);
   border-color: var(--field-border);
@@ -200,6 +202,11 @@ button {
   background: var(--accent);
   border-color: var(--accent);
   color: #ffffff;
+}
+
+.primary-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.54;
 }
 
 .theme-toggle {
@@ -323,8 +330,10 @@ option {
 }
 
 .loading-workspace {
+  align-items: center;
   grid-template-columns: 1fr;
-  place-items: center;
+  justify-items: center;
+  min-height: 100%;
   padding: 24px;
   background:
     linear-gradient(135deg, color-mix(in srgb, var(--panel-2) 72%, transparent), transparent 42%),
@@ -332,17 +341,19 @@ option {
 }
 
 .loading-panel {
-  width: min(420px, 100%);
-  min-height: 156px;
+  width: min(340px, 100%);
+  min-height: 148px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--panel);
   box-shadow: var(--shadow);
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: 1fr;
   align-items: center;
-  gap: 16px;
+  justify-items: center;
+  gap: 14px;
   padding: 22px;
+  text-align: center;
 }
 
 .loading-panel strong {
@@ -572,42 +583,32 @@ option {
   padding: 22px 24px 28px;
 }
 
-.summary-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 18px;
-}
-
-.metric {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  padding: 14px;
-  min-width: 0;
-}
-
-.metric span {
-  color: var(--muted);
-  display: block;
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-}
-
-.metric strong {
-  display: block;
-  margin-top: 8px;
-  font-size: 26px;
-  line-height: 1;
-}
-
 .facility-title {
   display: flex;
   justify-content: space-between;
   gap: 16px;
   align-items: flex-start;
   margin: 0 0 16px;
+}
+
+.facility-actions {
+  align-items: flex-end;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.saved-rating {
+  background: var(--strong-bg);
+  border: 1px solid color-mix(in srgb, var(--strong) 38%, var(--line));
+  border-radius: 999px;
+  color: var(--strong);
+  font-size: 12px;
+  font-weight: 800;
+  padding: 5px 9px;
+  white-space: nowrap;
 }
 
 .facility-title h2 {
@@ -621,6 +622,77 @@ option {
   margin: 7px 0 0;
   color: var(--muted);
   font-size: 14px;
+}
+
+.location-panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  margin-bottom: 18px;
+  overflow: hidden;
+}
+
+.location-panel-head {
+  align-items: center;
+  display: flex;
+  gap: 14px;
+  justify-content: space-between;
+  padding: 13px 14px;
+}
+
+.location-panel-head strong {
+  display: block;
+  font-size: 14px;
+  margin-top: 3px;
+}
+
+.location-chip {
+  align-items: center;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text);
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 800;
+  min-height: 32px;
+  padding: 0 11px;
+  white-space: nowrap;
+}
+
+.location-map-frame {
+  background: var(--panel-2);
+  border: 0;
+  border-top: 1px solid var(--line);
+  display: block;
+  height: clamp(220px, 34vh, 330px);
+  width: 100%;
+}
+
+.location-foot {
+  align-items: center;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: flex-end;
+  min-height: 39px;
+  padding: 0 14px;
+}
+
+.location-foot a {
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 800;
+  text-decoration: none;
+}
+
+.location-empty {
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 14px;
+  padding: 18px 14px;
 }
 
 .matrix,
@@ -716,6 +788,72 @@ tr.selected-row td {
   font-size: 14px;
 }
 
+.modal-backdrop {
+  align-items: center;
+  background: rgba(0, 0, 0, 0.54);
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  padding: 20px;
+  position: fixed;
+  z-index: 20;
+}
+
+.modal {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: var(--shadow);
+  color: var(--text);
+  max-height: min(720px, calc(100vh - 40px));
+  overflow: auto;
+  width: min(620px, 100%);
+}
+
+.modal-head {
+  align-items: flex-start;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  padding: 18px;
+}
+
+.modal-head h3 {
+  font-size: 22px;
+  line-height: 1.15;
+  margin: 3px 0 0;
+}
+
+.modal-head p {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 6px 0 0;
+}
+
+.rating-form {
+  padding: 18px;
+}
+
+.form-grid {
+  display: grid;
+  gap: 14px;
+  grid-template-columns: 1fr 1fr;
+}
+
+.field-wide {
+  grid-column: 1 / -1;
+}
+
+.modal-actions {
+  border-top: 1px solid var(--line);
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin: 18px -18px -18px;
+  padding: 14px 18px;
+}
+
 .toast {
   position: fixed;
   right: 18px;
@@ -783,12 +921,26 @@ tr.selected-row td {
     overflow: visible;
   }
 
-  .summary-strip {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
   .facility-title {
     flex-direction: column;
+  }
+
+  .facility-actions {
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .facility-actions .primary-button {
+    width: 100%;
+  }
+
+  .location-panel-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .location-chip {
+    white-space: normal;
   }
 
   .matrix,
@@ -811,8 +963,7 @@ tr.selected-row td {
 }
 
 @media (max-width: 560px) {
-  .toolbar,
-  .summary-strip {
+  .toolbar {
     grid-template-columns: 1fr;
   }
 
@@ -834,5 +985,32 @@ tr.selected-row td {
   .loading-panel {
     grid-template-columns: 1fr;
     justify-items: start;
+  }
+
+  .modal-backdrop {
+    align-items: stretch;
+    padding: 12px;
+  }
+
+  .modal-head {
+    padding: 15px;
+  }
+
+  .rating-form {
+    padding: 15px;
+  }
+
+  .form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .modal-actions {
+    flex-direction: column-reverse;
+    margin: 15px -15px -15px;
+    padding: 12px 15px;
+  }
+
+  .modal-actions button {
+    width: 100%;
   }
 }

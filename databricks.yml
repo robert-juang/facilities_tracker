@@ -25,10 +25,10 @@ variables:
     description: The schema to use
     default: virtue_foundation_dataset
   sql_warehouse_id:
-    description: SQL warehouse ID used by the Facility Trust Desk app
+    description: SQL warehouse ID used by the TrustLens Health app
     default: ad168327fa945362
   workspace_host:
-    description: Databricks workspace URL used by the Facility Trust Desk app
+    description: Databricks workspace URL used by the TrustLens Health app
     default: https://dbc-43f7a43b-0949.cloud.databricks.com
 
 targets:

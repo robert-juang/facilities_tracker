@@ -71,8 +71,21 @@ FACILITY_SOURCE_COLUMNS = (
     "postal_code",
     "pincode",
     "pin_code",
+    "latitude",
+    "lat",
+    "facility_latitude",
+    "longitude",
+    "lon",
+    "lng",
+    "facility_longitude",
+    "map_geojson",
+    "geojson",
+    "geometry_geojson",
     *EVIDENCE_FIELDS,
 )
+LATITUDE_COLUMNS = ("latitude", "lat", "facility_latitude")
+LONGITUDE_COLUMNS = ("longitude", "lon", "lng", "facility_longitude")
+GEOJSON_COLUMNS = ("map_geojson", "geojson", "geometry_geojson")
 PINCODE_SOURCE_COLUMNS = (
     "pincode",
     "pin_code",
@@ -103,6 +116,9 @@ TRUST_COLUMNS = [
     "address_city",
     "address_stateOrRegion",
     "address_zipOrPostcode",
+    "latitude",
+    "longitude",
+    "map_geojson",
     "capability",
     "trust_signal",
     "score",
@@ -128,7 +144,7 @@ LAST_LOAD_DEBUG: dict[str, Any] = {
 }
 
 
-app = FastAPI(title="Facility Trust Desk")
+app = FastAPI(title="TrustLens Health")
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -402,16 +418,22 @@ def _local_fallback() -> tuple[pd.DataFrame, pd.DataFrame]:
     trust_rows: list[dict[str, Any]] = []
 
     for record in facilities.to_dict("records"):
+        facility = {
+            "unique_id": record.get("unique_id"),
+            "name": record.get("name"),
+            "organization_type": record.get("organization_type"),
+            "facilityTypeId": record.get("facilityTypeId"),
+            "address_city": record.get("address_city"),
+            "address_stateOrRegion": record.get("address_stateOrRegion"),
+            "address_zipOrPostcode": record.get("address_zipOrPostcode"),
+            "latitude": _coalesce_coordinate(record, LATITUDE_COLUMNS, -90, 90),
+            "longitude": _coalesce_coordinate(record, LONGITUDE_COLUMNS, -180, 180),
+            "map_geojson": _coalesce(record, *GEOJSON_COLUMNS),
+        }
         by_capability: dict[str, list[dict[str, Any]]] = {capability: [] for capability in TRACKED_CAPABILITIES}
         for item in find_evidence(record):
             row = {
-                "unique_id": record.get("unique_id"),
-                "name": record.get("name"),
-                "organization_type": record.get("organization_type"),
-                "facilityTypeId": record.get("facilityTypeId"),
-                "address_city": record.get("address_city"),
-                "address_stateOrRegion": record.get("address_stateOrRegion"),
-                "address_zipOrPostcode": record.get("address_zipOrPostcode"),
+                **facility,
                 **item,
             }
             evidence_rows.append(row)
@@ -423,13 +445,7 @@ def _local_fallback() -> tuple[pd.DataFrame, pd.DataFrame]:
             suspicious_count = sum(1 for item in items if item["match_strength"] == "suspicious")
             trust_rows.append(
                 {
-                    "unique_id": record.get("unique_id"),
-                    "name": record.get("name"),
-                    "organization_type": record.get("organization_type"),
-                    "facilityTypeId": record.get("facilityTypeId"),
-                    "address_city": record.get("address_city"),
-                    "address_stateOrRegion": record.get("address_stateOrRegion"),
-                    "address_zipOrPostcode": record.get("address_zipOrPostcode"),
+                    **facility,
                     "capability": capability,
                     "trust_signal": trust_signal(items),
                     "score": capped_score(items),
@@ -518,6 +534,25 @@ def _quote_column(column: str) -> str:
     return f"`{column.replace('`', '``')}`"
 
 
+def _first_matching_column(columns: list[str], candidates: tuple[str, ...]) -> str | None:
+    matched = _matching_columns(columns, candidates)
+    return matched[0] if matched else None
+
+
+def _geospatial_projection(selected_columns: list[str]) -> str | None:
+    if _first_matching_column(selected_columns, GEOJSON_COLUMNS):
+        return None
+    latitude_column = _first_matching_column(selected_columns, LATITUDE_COLUMNS)
+    longitude_column = _first_matching_column(selected_columns, LONGITUDE_COLUMNS)
+    if not latitude_column or not longitude_column:
+        return None
+    return (
+        "ST_AsGeoJSON(ST_Point("
+        f"CAST({_quote_column(longitude_column)} AS DOUBLE), CAST({_quote_column(latitude_column)} AS DOUBLE)"
+        ")) AS map_geojson"
+    )
+
+
 def _available_table_columns(table_name: str) -> list[str]:
     described = _query(f"DESCRIBE TABLE {table_name}")
     if described.empty:
@@ -551,11 +586,24 @@ def _load_projected_table(table_name: str, candidates: tuple[str, ...], *, limit
         logger.warning("projected_table_no_matching_columns table=%s available_columns=%s", table_name, available_columns)
         return pd.DataFrame()
 
-    sql_text = f"SELECT {', '.join(_quote_column(column) for column in selected_columns)} FROM {table_name}"
-    if limit is not None:
-        sql_text = f"{sql_text} LIMIT {limit}"
+    select_parts = [_quote_column(column) for column in selected_columns]
+    geo_projection = _geospatial_projection(selected_columns)
+    if geo_projection:
+        select_parts.append(geo_projection)
+
+    sql_text = f"SELECT {', '.join(select_parts)} FROM {table_name}"
+    limited_sql_text = f"{sql_text} LIMIT {limit}" if limit is not None else sql_text
     logger.info("projected_table_query table=%s columns=%s limit=%s", table_name, selected_columns, limit)
-    return _query(sql_text)
+    try:
+        return _query(limited_sql_text)
+    except Exception:
+        if not geo_projection:
+            raise
+        fallback_sql_text = f"SELECT {', '.join(_quote_column(column) for column in selected_columns)} FROM {table_name}"
+        if limit is not None:
+            fallback_sql_text = f"{fallback_sql_text} LIMIT {limit}"
+        logger.exception("geospatial_projection_failed_retrying_without_geojson table=%s", table_name)
+        return _query(fallback_sql_text)
 
 
 def _enrich_with_pincode(facilities: pd.DataFrame, pincode: pd.DataFrame) -> pd.DataFrame:
@@ -623,6 +671,23 @@ def _coalesce(record: dict[str, Any], *field_names: str) -> Any:
     return None
 
 
+def _clean_coordinate(value: Any, minimum: float, maximum: float) -> float | None:
+    cleaned = _clean_value(value)
+    if cleaned is None:
+        return None
+    try:
+        coordinate = float(cleaned)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(coordinate) or coordinate < minimum or coordinate > maximum:
+        return None
+    return coordinate
+
+
+def _coalesce_coordinate(record: dict[str, Any], field_names: tuple[str, ...], minimum: float, maximum: float) -> float | None:
+    return _clean_coordinate(_coalesce(record, *field_names), minimum, maximum)
+
+
 def _source_search_text(record: dict[str, Any]) -> str:
     values: list[str] = []
     for key, value in record.items():
@@ -671,6 +736,9 @@ def _build_trust_from_facilities(facilities: pd.DataFrame) -> tuple[pd.DataFrame
             "address_zipOrPostcode": _coalesce(
                 record, "address_zipOrPostcode", "address_zip_or_postcode", "postcode", "postal_code", "pincode", "pin_code"
             ),
+            "latitude": _coalesce_coordinate(record, LATITUDE_COLUMNS, -90, 90),
+            "longitude": _coalesce_coordinate(record, LONGITUDE_COLUMNS, -180, 180),
+            "map_geojson": _coalesce(record, *GEOJSON_COLUMNS),
         }
         if not facility["unique_id"]:
             facility["unique_id"] = f"{facility['name'] or 'facility'}-{facility['address_zipOrPostcode'] or len(trust_rows)}"
@@ -802,6 +870,10 @@ def _clean_record(record: dict[str, Any], columns: list[str]) -> dict[str, Any]:
             cleaned["score"] = min(MAX_SCORE, int(cleaned.get("score") or 0))
         except (TypeError, ValueError):
             cleaned["score"] = 0
+    if "latitude" in cleaned:
+        cleaned["latitude"] = _clean_coordinate(cleaned.get("latitude"), -90, 90)
+    if "longitude" in cleaned:
+        cleaned["longitude"] = _clean_coordinate(cleaned.get("longitude"), -180, 180)
     return cleaned
 
 

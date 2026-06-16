@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Facility Trust Desk</title>
+  <title>TrustLens Health</title>
   <style>
     :root {
       --bg: #f7f8fb;
@@ -640,8 +640,8 @@
           </svg>
         </div>
         <div>
-          <h1>Facility Trust Desk</h1>
-          <p>A tool for evaluating hospital for Medical Capabilities</p>
+          <h1>TrustLens Health</h1>
+          <p>A tool for evaluating hospital medical capabilities</p>
         </div>
       </div>
       <div class="top-actions">
@@ -693,13 +693,12 @@
         </select>
       </div>
       <div class="field">
-        <label for="signalFilter">Trust signal</label>
+        <label for="signalFilter">Signal</label>
         <select id="signalFilter">
           <option value="all">All signals</option>
-          <option value="strong evidence">Strong evidence</option>
-          <option value="partial evidence">Partial evidence</option>
-          <option value="weak evidence">Weak evidence</option>
-          <option value="no claim">No claim</option>
+          <option value="strong evidence">Strong</option>
+          <option value="partial evidence">Partial</option>
+          <option value="weak evidence">Weak</option>
         </select>
       </div>
     </section>
@@ -723,15 +722,15 @@
             <strong id="metricFacilities">0</strong>
           </div>
           <div class="metric">
-            <span>Strong rows</span>
+            <span>Strong</span>
             <strong id="metricStrong">0</strong>
           </div>
           <div class="metric">
-            <span>Needs review</span>
+            <span>Partial</span>
             <strong id="metricReview">0</strong>
           </div>
           <div class="metric">
-            <span>No claim rows</span>
+            <span>Weak</span>
             <strong id="metricNone">0</strong>
           </div>
         </div>
@@ -741,7 +740,7 @@
             <h2 id="detailName">Select a facility</h2>
             <p id="detailMeta">Evidence matrix will appear here.</p>
           </div>
-          <span class="signal none" id="detailPrimarySignal">No claim</span>
+          <span class="signal weak" id="detailPrimarySignal">Weak</span>
         </div>
 
         <div class="matrix">
@@ -749,7 +748,7 @@
             <thead>
               <tr>
                 <th style="width: 18%">Capability</th>
-                <th style="width: 24%">Trust signal</th>
+                <th style="width: 24%">Signal</th>
                 <th style="width: 18%">Score</th>
                 <th>Explanation</th>
               </tr>
@@ -775,9 +774,9 @@
     const maxScore = 6;
     const capabilities = ["icu", "maternity", "emergency", "oncology", "trauma", "nicu"];
     const signalOrder = {
-      "weak evidence": 0,
+      "strong evidence": 0,
       "partial evidence": 1,
-      "strong evidence": 2,
+      "weak evidence": 2,
       "no claim": 3
     };
     const signalClass = {
@@ -785,6 +784,12 @@
       "partial evidence": "partial",
       "weak evidence": "weak",
       "no claim": "none"
+    };
+    const signalLabel = {
+      "strong evidence": "Strong",
+      "partial evidence": "Partial",
+      "weak evidence": "Weak",
+      "no claim": "Weak"
     };
 
     const rules = [
@@ -1000,7 +1005,7 @@
     }
 
     function allRows() {
-      return facilities.flatMap(buildRows);
+      return facilities.flatMap(buildRows).filter(row => row.trust_signal !== "no claim");
     }
 
     function formatCapability(value) {
@@ -1008,7 +1013,7 @@
     }
 
     function signalPill(signal) {
-      return `<span class="signal ${signalClass[signal]}">${signal}</span>`;
+      return `<span class="signal ${signalClass[signal]}">${signalLabel[signal]}</span>`;
     }
 
     function getFilters() {
@@ -1052,14 +1057,14 @@
     function renderMetrics(rows) {
       document.getElementById("metricFacilities").textContent = new Set(rows.map(row => row.facility.id)).size;
       document.getElementById("metricStrong").textContent = rows.filter(row => row.trust_signal === "strong evidence").length;
-      document.getElementById("metricReview").textContent = rows.filter(row => ["weak evidence", "partial evidence"].includes(row.trust_signal)).length;
-      document.getElementById("metricNone").textContent = rows.filter(row => row.trust_signal === "no claim").length;
+      document.getElementById("metricReview").textContent = rows.filter(row => row.trust_signal === "partial evidence").length;
+      document.getElementById("metricNone").textContent = rows.filter(row => row.trust_signal === "weak evidence").length;
     }
 
     function renderFacilityList(rows) {
       const list = document.getElementById("facilityList");
       const matchingFacilities = facilitiesFromRows(rows)
-        .map(facility => ({ facility, rows: buildRows(facility) }))
+        .map(facility => ({ facility, rows: buildRows(facility).filter(row => row.trust_signal !== "no claim") }))
         .sort((a, b) => signalOrder[worstSignal(a.rows)] - signalOrder[worstSignal(b.rows)]);
 
       document.getElementById("facilityCount").textContent = matchingFacilities.length;
@@ -1074,10 +1079,9 @@
 
       list.innerHTML = matchingFacilities.map(({ facility, rows: facilityRows }) => {
         const visibleSignals = facilityRows
-          .filter(row => row.trust_signal !== "no claim")
           .slice(0, 3)
           .map(row => `<span class="signal ${signalClass[row.trust_signal]}">${formatCapability(row.capability)}</span>`)
-          .join("") || `<span class="signal none">No claim</span>`;
+          .join("");
         return `
           <button class="facility-row ${facility.id === selectedFacilityId ? "active" : ""}" type="button" data-facility-id="${facility.id}">
             <strong>${facility.name}</strong>
@@ -1103,13 +1107,13 @@
       if (!facility) {
         document.getElementById("detailName").textContent = "No matching facility";
         document.getElementById("detailMeta").textContent = "Adjust filters to restore the evidence matrix.";
-        document.getElementById("detailPrimarySignal").outerHTML = signalPill("no claim").replace("<span", '<span id="detailPrimarySignal"');
+        document.getElementById("detailPrimarySignal").outerHTML = signalPill("weak evidence").replace("<span", '<span id="detailPrimarySignal"');
         document.getElementById("matrixBody").innerHTML = "";
         document.getElementById("evidenceHint").textContent = "No selected capability";
         document.getElementById("evidenceBody").innerHTML = `<div class="evidence-empty">No matched rows for the current filters.</div>`;
         return;
       }
-      const rows = buildRows(facility);
+      const rows = buildRows(facility).filter(row => row.trust_signal !== "no claim");
       const primary = worstSignal(rows);
       document.getElementById("detailName").textContent = facility.name;
       document.getElementById("detailMeta").textContent = `${facility.city}, ${facility.state} | ${facility.type}`;
@@ -1138,9 +1142,10 @@
 
     function renderEvidence() {
       const facility = facilities.find(item => item.id === selectedFacilityId);
-      const row = buildRows(facility).find(item => item.capability === selectedCapability) || buildRows(facility)[0];
+      const rows = buildRows(facility).filter(item => item.trust_signal !== "no claim");
+      const row = rows.find(item => item.capability === selectedCapability) || rows[0];
       selectedCapability = row.capability;
-      document.getElementById("evidenceHint").textContent = `${facility.name} | ${formatCapability(row.capability)} | ${row.trust_signal}`;
+      document.getElementById("evidenceHint").textContent = `${facility.name} | ${formatCapability(row.capability)} | ${signalLabel[row.trust_signal]}`;
 
       if (!row.evidence.length) {
         document.getElementById("evidenceBody").innerHTML = `<div class="evidence-empty">No matched internal evidence for this facility and capability.</div>`;

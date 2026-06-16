@@ -1,4 +1,4 @@
-# facilities_tracker
+# TrustLens Health
 
 This Databricks Asset Bundle imports the Virtue Foundation facilities data from Unity Catalog and builds
 derived tables for pincode and district health analysis.
@@ -21,7 +21,7 @@ Pipeline output tables:
 
 Databricks App:
 
-* `facility-trust-desk-${bundle.target}`: FastAPI + React app for filtering facility capability trust signals.
+* `facility-trust-desk-${bundle.target}`: TrustLens Health FastAPI + React app for filtering facility capability trust signals.
 
 * `src/`: Python source code for this project.
   * `src/facilities_tracker/`: Shared Python code that can be used by jobs and pipelines.
@@ -92,9 +92,9 @@ with this project. It's also possible to interact with it directly using the CLI
    $ uv run pytest
    ```
 
-## Deploying the Facility Trust Desk app
+## Deploying the TrustLens Health app
 
-Use the local deployment helper to validate the bundle, build the React frontend, and deploy the Databricks App:
+Use the local deployment helper to validate the bundle, build the React frontend, and deploy the TrustLens Health Databricks App:
 
 ```
 $ databricks auth login --host https://<workspace-host>

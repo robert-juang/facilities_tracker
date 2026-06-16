@@ -295,6 +295,55 @@ def test_build_trust_filters_facility_names_longer_than_60_characters():
     assert set(evidence_df["unique_id"]) == {"facility-1"}
 
 
+def test_build_trust_exposes_valid_facility_coordinates():
+    trust_df, _ = server._build_trust_from_facilities(
+        pd.DataFrame(
+            [
+                {
+                    "unique_id": "facility-1",
+                    "name": "City Hospital",
+                    "facility_latitude": "12.9716",
+                    "facility_longitude": "77.5946",
+                    "equipment": "Ventilator support",
+                }
+            ]
+        )
+    )
+
+    icu_row = trust_df.loc[trust_df["capability"] == "icu"].iloc[0]
+    assert icu_row["latitude"] == 12.9716
+    assert icu_row["longitude"] == 77.5946
+
+
+def test_projected_facility_query_adds_geospatial_point_projection(monkeypatch):
+    calls: list[str] = []
+
+    def fake_query(sql_text: str) -> pd.DataFrame:
+        calls.append(sql_text)
+        if sql_text.startswith("DESCRIBE TABLE"):
+            return pd.DataFrame({"col_name": ["unique_id", "name", "latitude", "longitude", "equipment"]})
+        return pd.DataFrame(
+            [
+                {
+                    "unique_id": "facility-1",
+                    "name": "City Hospital",
+                    "latitude": 12.9716,
+                    "longitude": 77.5946,
+                    "map_geojson": '{"type":"Point","coordinates":[77.5946,12.9716]}',
+                    "equipment": "Ventilator support",
+                }
+            ]
+        )
+
+    monkeypatch.setattr(server, "_query", fake_query)
+
+    facilities = server._load_projected_table("catalog.schema.facilities", server.FACILITY_SOURCE_COLUMNS, limit=10)
+
+    assert "ST_Point(CAST(`longitude` AS DOUBLE), CAST(`latitude` AS DOUBLE))" in calls[1]
+    assert "AS map_geojson" in calls[1]
+    assert facilities.loc[0, "map_geojson"].startswith('{"type":"Point"')
+
+
 def test_sql_query_path_does_not_require_pat_when_sdk_auth_is_available(monkeypatch):
     calls: list[str] = []
 

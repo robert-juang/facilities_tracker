@@ -6,7 +6,7 @@ usage() {
 Usage: scripts/deploy_app.sh [options]
 
 Validate the Databricks bundle, build the React frontend, and deploy the
-Facility Trust Desk Databricks App from local source.
+TrustLens Health Databricks App from local source.
 
 Options:
   -t, --target TARGET          Bundle target to use. Default: dev

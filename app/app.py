@@ -7,7 +7,12 @@ import streamlit as st
 from server import load_data as load_server_data
 
 
-TRUST_ORDER = ["strong evidence", "partial evidence", "weak evidence", "no claim"]
+TRUST_ORDER = ["strong evidence", "partial evidence", "weak evidence"]
+SIGNAL_LABELS = {
+    "strong evidence": "Strong",
+    "partial evidence": "Partial",
+    "weak evidence": "Weak",
+}
 CAPABILITIES = ["icu", "maternity", "emergency", "oncology", "trauma", "nicu"]
 
 
@@ -49,26 +54,30 @@ def load_data() -> tuple[pd.DataFrame, pd.DataFrame]:
     return load_server_data()
 
 
-def _multiselect(label: str, values: list[str], default: list[str] | None = None) -> list[str]:
-    return st.sidebar.multiselect(label, values, default=default if default is not None else values)
+def _multiselect(label: str, values: list[str], default: list[str] | None = None, format_func=str) -> list[str]:
+    return st.sidebar.multiselect(label, values, default=default if default is not None else values, format_func=format_func)
 
 
 def main() -> None:
-    st.set_page_config(page_title="Facility Trust Desk", layout="wide")
-    st.title("Facility Trust Desk")
+    st.set_page_config(page_title="TrustLens Health", layout="wide")
+    st.title("TrustLens Health")
 
     trust_df, evidence_df = load_data()
     if trust_df.empty:
         st.info("No facility capability trust rows are available.")
         return
+    trust_df = trust_df[trust_df["trust_signal"] != "no claim"].copy()
+    if trust_df.empty:
+        st.info("No facility capability rows with evidence are available.")
+        return
 
     states = sorted(value for value in trust_df["address_stateOrRegion"].dropna().unique())
     capabilities = [capability for capability in CAPABILITIES if capability in set(trust_df["capability"])]
-    signals = [signal for signal in TRUST_ORDER if signal in set(trust_df["trust_signal"])]
+    signals = [signal for signal in TRUST_ORDER if signal in set(trust_df["trust_signal"]) and signal in SIGNAL_LABELS]
 
     selected_states = _multiselect("State or region", states, states[:10] if len(states) > 10 else states)
     selected_capabilities = _multiselect("Capability", capabilities, capabilities)
-    selected_signals = _multiselect("Trust signal", signals, signals)
+    selected_signals = _multiselect("Signal", signals, signals, format_func=lambda value: SIGNAL_LABELS.get(value, value))
     search = st.sidebar.text_input("Facility search").strip().lower()
 
     filtered = trust_df[
@@ -80,19 +89,20 @@ def main() -> None:
         filtered = filtered[filtered["name"].fillna("").str.lower().str.contains(search, regex=False)]
 
     metric_cols = st.columns(4)
-    metric_cols[0].metric("Facility-capability rows", f"{len(filtered):,}")
-    metric_cols[1].metric("Facilities", f"{filtered['unique_id'].nunique():,}")
-    metric_cols[2].metric("Strong evidence", f"{(filtered['trust_signal'] == 'strong evidence').sum():,}")
-    metric_cols[3].metric("Weak evidence", f"{(filtered['trust_signal'] == 'weak evidence').sum():,}")
+    metric_cols[0].metric("Facilities", f"{filtered['unique_id'].nunique():,}")
+    metric_cols[1].metric("Strong", f"{(filtered['trust_signal'] == 'strong evidence').sum():,}")
+    metric_cols[2].metric("Partial", f"{(filtered['trust_signal'] == 'partial evidence').sum():,}")
+    metric_cols[3].metric("Weak", f"{(filtered['trust_signal'] == 'weak evidence').sum():,}")
 
+    display_df = filtered.assign(signal=filtered["trust_signal"].map(SIGNAL_LABELS))
     st.dataframe(
-        filtered[
+        display_df[
             [
                 "name",
                 "address_city",
                 "address_stateOrRegion",
                 "capability",
-                "trust_signal",
+                "signal",
                 "score",
                 "evidence_count",
                 "trust_explanation",

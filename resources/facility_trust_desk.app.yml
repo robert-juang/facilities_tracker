@@ -2,7 +2,7 @@ resources:
   apps:
     facility_trust_desk:
       name: facility-trust-desk-${bundle.target}
-      description: Facility capability trust review desk.
+      description: TrustLens Health facility capability trust review desk.
       source_code_path: ../app
       resources:
         - name: sql-warehouse

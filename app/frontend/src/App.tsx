@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 
 const MAX_SCORE = 6;
 const GOOD_SCORE_THRESHOLD = 5;
@@ -17,6 +17,11 @@ const SIGNAL_CLASS: Record<string, string> = {
   "no evidence": "none",
   "no claim": "none"
 };
+const SIGNAL_LABEL: Record<string, string> = {
+  "strong evidence": "Strong",
+  "partial evidence": "Partial",
+  "weak evidence": "Weak"
+};
 
 type Theme = "dark" | "light";
 
@@ -28,6 +33,9 @@ type TrustRow = {
   address_city: string | null;
   address_stateOrRegion: string | null;
   address_zipOrPostcode: string | null;
+  latitude: number | string | null;
+  longitude: number | string | null;
+  map_geojson: string | null;
   capability: string;
   trust_signal: string;
   score: number;
@@ -68,8 +76,26 @@ type FacilitySummary = {
   city: string;
   state: string;
   postcode: string;
+  latitude: number | null;
+  longitude: number | null;
+  map_geojson: string | null;
   rows: TrustRow[];
 };
+
+type LocationRatingForm = {
+  reviewer: string;
+  rating: string;
+  confidence: string;
+  notes: string;
+};
+
+type SavedLocationRating = LocationRatingForm & {
+  facilityId: string;
+  facilityName: string;
+  submittedAt: string;
+};
+
+const RATING_STORAGE_KEY = "trustLensLocationRatings";
 
 function formatCount(value: number): string {
   return new Intl.NumberFormat().format(value);
@@ -79,6 +105,32 @@ function cappedScore(score: number | null | undefined): number {
   return Math.min(MAX_SCORE, Math.max(0, Number(score || 0)));
 }
 
+function toCoordinate(value: number | string | null | undefined, minimum: number, maximum: number): number | null {
+  if (value === null || value === undefined || value === "") return null;
+  const coordinate = Number(value);
+  if (!Number.isFinite(coordinate) || coordinate < minimum || coordinate > maximum) return null;
+  return coordinate;
+}
+
+function formatCoordinate(value: number): string {
+  return value.toFixed(5);
+}
+
+function osmEmbedUrl(latitude: number, longitude: number): string {
+  const delta = 0.012;
+  const bbox = [longitude - delta, latitude - delta, longitude + delta, latitude + delta].map((value) => value.toFixed(5)).join(",");
+  const params = new URLSearchParams({
+    bbox,
+    layer: "mapnik",
+    marker: `${latitude.toFixed(5)},${longitude.toFixed(5)}`
+  });
+  return `https://www.openstreetmap.org/export/embed.html?${params.toString()}`;
+}
+
+function osmViewUrl(latitude: number, longitude: number): string {
+  return `https://www.openstreetmap.org/?mlat=${latitude.toFixed(5)}&mlon=${longitude.toFixed(5)}#map=15/${latitude.toFixed(5)}/${longitude.toFixed(5)}`;
+}
+
 function signalClass(signal: string): string {
   return SIGNAL_CLASS[signal] || "none";
 }
@@ -86,6 +138,10 @@ function signalClass(signal: string): string {
 function displayTrustSignal(row: TrustRow): string {
   if (cappedScore(row.score) >= GOOD_SCORE_THRESHOLD) return "strong evidence";
   return row.trust_signal === "no claim" ? "no evidence" : row.trust_signal;
+}
+
+function signalLabel(signal: string): string {
+  return SIGNAL_LABEL[signal] || "Weak";
 }
 
 function titleCase(value: string): string {
@@ -127,6 +183,17 @@ function dedupeTrustRows(data: TrustRow[]): TrustRow[] {
   return Array.from(byKey.values());
 }
 
+function loadSavedRatings(): Record<string, SavedLocationRating> {
+  try {
+    const raw = localStorage.getItem(RATING_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return typeof parsed === "object" && parsed !== null ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function ThemeIcon({ theme }: { theme: Theme }) {
   if (theme === "dark") {
     return (
@@ -143,8 +210,57 @@ function ThemeIcon({ theme }: { theme: Theme }) {
   );
 }
 
+function MapPinIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M12 21s6-5.3 6-11a6 6 0 1 0-12 0c0 5.7 6 11 6 11z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
+      <circle cx="12" cy="10" r="2.2" stroke="currentColor" strokeWidth="2" />
+    </svg>
+  );
+}
+
+function FacilityMap({ facility }: { facility: FacilitySummary | null }) {
+  if (!facility) return null;
+  const latitude = toCoordinate(facility.latitude, -90, 90);
+  const longitude = toCoordinate(facility.longitude, -180, 180);
+  const hasLocation = latitude !== null && longitude !== null;
+
+  return (
+    <section className={`location-panel ${hasLocation ? "" : "missing"}`} aria-label="Facility location map">
+      <div className="location-panel-head">
+        <div>
+          <div className="eyebrow">Location</div>
+          <strong>{facility.city || facility.state || "Facility coordinates"}</strong>
+        </div>
+        <span className="location-chip">
+          <MapPinIcon />
+          {hasLocation ? `${formatCoordinate(latitude)}, ${formatCoordinate(longitude)}` : "Coordinates unavailable"}
+        </span>
+      </div>
+      {hasLocation ? (
+        <>
+          <iframe
+            className="location-map-frame"
+            title={`${facility.name} map`}
+            src={osmEmbedUrl(latitude, longitude)}
+            loading="lazy"
+            referrerPolicy="no-referrer-when-downgrade"
+          />
+          <div className="location-foot">
+            <a href={osmViewUrl(latitude, longitude)} target="_blank" rel="noreferrer">
+              Open larger map
+            </a>
+          </div>
+        </>
+      ) : (
+        <div className="location-empty">Location unavailable for this hospital.</div>
+      )}
+    </section>
+  );
+}
+
 function SignalBadge({ signal }: { signal: string }) {
-  return <span className={`signal ${signalClass(signal)}`}>{titleCase(signal || "no evidence")}</span>;
+  return <span className={`signal ${signalClass(signal)}`}>{signalLabel(signal)}</span>;
 }
 
 function Spinner({ label = "Loading" }: { label?: string }) {
@@ -165,7 +281,6 @@ function LoadingWorkspace() {
         </div>
         <div>
           <strong>Loading facility data</strong>
-          <span>Preparing trust rows and evidence signals.</span>
         </div>
       </div>
     </main>
@@ -183,7 +298,7 @@ function EvidenceStrengthBadge({ strength }: { strength: string | null }) {
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const started = performance.now();
-  console.info("[Facility Trust Desk] request_start", { url });
+  console.info("[TrustLens Health] request_start", { url });
   const response = await fetch(url, init);
   const text = await response.text();
   let data: unknown = null;
@@ -197,7 +312,7 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   }
 
   const elapsedMs = Math.round(performance.now() - started);
-  console.info("[Facility Trust Desk] request_done", {
+  console.info("[TrustLens Health] request_done", {
     url,
     status: response.status,
     ok: response.ok,
@@ -237,12 +352,34 @@ function App() {
   const [evidence, setEvidence] = useState<EvidenceRow[]>([]);
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const [toast, setToast] = useState(false);
+  const [toastMessage, setToastMessage] = useState("");
   const [debugStatus, setDebugStatus] = useState<ApiStatus | null>(null);
+  const [ratingOpen, setRatingOpen] = useState(false);
+  const [savedRatings, setSavedRatings] = useState<Record<string, SavedLocationRating>>(() => loadSavedRatings());
+  const [ratingForm, setRatingForm] = useState<LocationRatingForm>({
+    reviewer: "",
+    rating: "4",
+    confidence: "medium",
+    notes: ""
+  });
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("facilityTrustDeskTheme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    if (!ratingOpen) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setRatingOpen(false);
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [ratingOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -253,10 +390,10 @@ function App() {
         if (!cancelled) {
           setDebugStatus(status);
         }
-        console.info("[Facility Trust Desk] status", { phase, status });
+        console.info("[TrustLens Health] status", { phase, status });
         return status;
       } catch (caught) {
-        console.error("[Facility Trust Desk] status_failed", { phase, error: caught });
+        console.error("[TrustLens Health] status_failed", { phase, error: caught });
         return null;
       }
     }
@@ -265,15 +402,17 @@ function App() {
     fetchJson<TrustRow[]>("/api/trust")
       .then((data: TrustRow[]) => {
         if (cancelled) return;
-        const prepared = dedupeTrustRows(data.map((row) => ({ ...row, score: cappedScore(row.score) })));
-        console.info("[Facility Trust Desk] trust_rows_loaded", {
+        const prepared = dedupeTrustRows(data.map((row) => ({ ...row, score: cappedScore(row.score) }))).filter(
+          (row) => displayTrustSignal(row) !== "no evidence"
+        );
+        console.info("[TrustLens Health] trust_rows_loaded", {
           rows: prepared.length,
           rawRows: data.length,
           facilities: new Set(prepared.map((row) => row.unique_id || `${row.name}-${row.address_city}`)).size,
           sample: prepared.slice(0, 3)
         });
         if (prepared.length === 0) {
-          console.warn("[Facility Trust Desk] trust_rows_empty");
+          console.warn("[TrustLens Health] trust_rows_empty");
         }
         setRows(prepared);
         setLoading(false);
@@ -281,7 +420,7 @@ function App() {
       })
       .catch((caught: Error) => {
         if (cancelled) return;
-        console.error("[Facility Trust Desk] trust_load_failed", caught);
+        console.error("[TrustLens Health] trust_load_failed", caught);
         setError(caught.message);
         setLoading(false);
         loadStatus("after_trust_failure");
@@ -302,6 +441,7 @@ function App() {
       if (stateFilter !== "all" && row.address_stateOrRegion !== stateFilter) return false;
       if (capabilityFilter !== "all" && row.capability !== capabilityFilter) return false;
       const signal = displayTrustSignal(row);
+      if (signal === "no evidence") return false;
       if (signalFilter !== "all" && signal !== signalFilter) return false;
       if (!term) return true;
       return [
@@ -333,10 +473,23 @@ function App() {
           city: row.address_city || "",
           state: row.address_stateOrRegion || "",
           postcode: row.address_zipOrPostcode || "",
+          latitude: toCoordinate(row.latitude, -90, 90),
+          longitude: toCoordinate(row.longitude, -180, 180),
+          map_geojson: row.map_geojson || null,
           rows: []
         });
       }
-      grouped.get(id)!.rows.push(row);
+      const facility = grouped.get(id)!;
+      if (facility.latitude === null) {
+        facility.latitude = toCoordinate(row.latitude, -90, 90);
+      }
+      if (facility.longitude === null) {
+        facility.longitude = toCoordinate(row.longitude, -180, 180);
+      }
+      if (!facility.map_geojson && row.map_geojson) {
+        facility.map_geojson = row.map_geojson;
+      }
+      facility.rows.push(row);
     }
     return Array.from(grouped.values()).sort((left, right) => {
       const leftRisk = Math.min(...left.rows.map(rowRisk));
@@ -356,6 +509,7 @@ function App() {
   }, [facilities, selectedFacilityId]);
 
   const selectedFacility = facilities.find((facility) => facility.unique_id === selectedFacilityId) || null;
+  const selectedSavedRating = selectedFacility ? savedRatings[selectedFacility.unique_id] : null;
   const showDebugStatus = debugStatus?.show_debug_status === true;
   const showDebugOnEmpty = showDebugStatus && debugStatus?.show_debug_on_empty === true;
   const selectedRows = useMemo(() => {
@@ -382,7 +536,7 @@ function App() {
     fetchJson<EvidenceRow[]>(evidenceUrl, { signal: controller.signal })
       .then((data: EvidenceRow[]) => {
         const prepared = data.map((row) => ({ ...row, score: cappedScore(row.score) }));
-        console.info("[Facility Trust Desk] evidence_rows_loaded", {
+        console.info("[TrustLens Health] evidence_rows_loaded", {
           uniqueId: selectedFacilityId,
           capability: selectedCapability,
           rows: prepared.length,
@@ -393,7 +547,7 @@ function App() {
       })
       .catch((caught: Error) => {
         if (caught.name === "AbortError") return;
-        console.error("[Facility Trust Desk] evidence_load_failed", {
+        console.error("[TrustLens Health] evidence_load_failed", {
           uniqueId: selectedFacilityId,
           capability: selectedCapability,
           error: caught
@@ -404,28 +558,80 @@ function App() {
     return () => controller.abort();
   }, [selectedCapability, selectedFacilityId]);
 
-  const metrics = useMemo(() => {
-    const facilityIds = new Set(filteredRows.map((row) => row.unique_id || `${row.name}-${row.address_city}`));
-    return {
-      facilities: facilityIds.size,
-      strong: filteredRows.filter((row) => displayTrustSignal(row) === "strong evidence").length,
-      review: filteredRows.filter((row) => displayTrustSignal(row) === "weak evidence" || displayTrustSignal(row) === "partial evidence").length,
-      none: filteredRows.filter((row) => displayTrustSignal(row) === "no evidence").length
-    };
-  }, [filteredRows]);
-
   function resetFilters() {
     setSearch("");
     setStateFilter("all");
     setCapabilityFilter("all");
     setSignalFilter("all");
     setSelectedCapability("icu");
+    setToastMessage("Filters reset");
     setToast(true);
     window.setTimeout(() => setToast(false), 1500);
   }
 
-  function showFlagged() {
-    setSignalFilter("weak evidence");
+  function openRatingForm() {
+    if (!selectedFacility) return;
+    const saved = savedRatings[selectedFacility.unique_id];
+    if (saved) {
+      setRatingForm({
+        reviewer: saved.reviewer,
+        rating: saved.rating,
+        confidence: saved.confidence,
+        notes: saved.notes
+      });
+    } else {
+      setRatingForm({
+        reviewer: "",
+        rating: "4",
+        confidence: "medium",
+        notes: ""
+      });
+    }
+    setRatingOpen(true);
+  }
+
+  function updateRatingForm(field: keyof LocationRatingForm, value: string) {
+    setRatingForm((current) => ({ ...current, [field]: value }));
+  }
+
+  function submitRating(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedFacility) return;
+    console.info("[TrustLens Health] personalized_location_rating_submitted", {
+      facility: {
+        unique_id: selectedFacility.unique_id,
+        name: selectedFacility.name,
+        city: selectedFacility.city,
+        state: selectedFacility.state,
+        postcode: selectedFacility.postcode
+      },
+      rating: Number(ratingForm.rating),
+      confidence: ratingForm.confidence,
+      reviewer: ratingForm.reviewer.trim() || null,
+      notes: ratingForm.notes.trim() || null
+    });
+    const savedRating: SavedLocationRating = {
+      facilityId: selectedFacility.unique_id,
+      facilityName: selectedFacility.name,
+      reviewer: ratingForm.reviewer.trim(),
+      rating: ratingForm.rating,
+      confidence: ratingForm.confidence,
+      notes: ratingForm.notes.trim(),
+      submittedAt: new Date().toISOString()
+    };
+    setSavedRatings((current) => {
+      const next = { ...current, [selectedFacility.unique_id]: savedRating };
+      localStorage.setItem(RATING_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+    setRatingOpen(false);
+    setRatingForm({
+      reviewer: "",
+      rating: "4",
+      confidence: "medium",
+      notes: ""
+    });
+    setToastMessage("Personalized rating submitted");
     setToast(true);
     window.setTimeout(() => setToast(false), 1500);
   }
@@ -441,8 +647,8 @@ function App() {
             </svg>
           </div>
           <div>
-            <h1>Facility Trust Desk</h1>
-            <p>Claim review for ICU, maternity, emergency, oncology, trauma, and NICU capabilities</p>
+            <h1>TrustLens Health</h1>
+            <p>A tool for evaluating hospital medical capabilities</p>
           </div>
         </div>
         <div className="top-actions">
@@ -464,13 +670,6 @@ function App() {
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
               <path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
-          </button>
-          <button className="primary-button" type="button" onClick={showFlagged}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M4 5h16M4 12h10M4 19h7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-              <path d="M17 14l2 2 4-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            Review flagged
           </button>
         </div>
       </header>
@@ -503,13 +702,12 @@ function App() {
           </select>
         </div>
         <div className="field">
-          <label htmlFor="signalFilter">Trust signal</label>
+          <label htmlFor="signalFilter">Signal</label>
           <select id="signalFilter" value={signalFilter} onChange={(event) => setSignalFilter(event.target.value)}>
             <option value="all">All signals</option>
-            <option value="strong evidence">Strong evidence</option>
-            <option value="partial evidence">Partial evidence</option>
-            <option value="weak evidence">Weak evidence</option>
-            <option value="no evidence">No evidence</option>
+            <option value="strong evidence">Strong</option>
+            <option value="partial evidence">Partial</option>
+            <option value="weak evidence">Weak</option>
           </select>
         </div>
       </section>
@@ -549,7 +747,7 @@ function App() {
               </div>
             )}
             {facilities.map((facility) => {
-              const visibleRows = facility.rows.filter((row) => displayTrustSignal(row) !== "no evidence").slice(0, 3);
+              const visibleRows = facility.rows.slice(0, 3);
               return (
                 <button
                   className={`facility-row ${facility.unique_id === selectedFacilityId ? "active" : ""}`}
@@ -562,7 +760,7 @@ function App() {
                     {[facility.city, facility.state, facility.organization_type].filter(Boolean).join(" | ") || "Unknown location"}
                   </span>
                   <span className="mini-signals">
-                    {visibleRows.length > 0 ? visibleRows.map((row) => <CapabilitySignalBadge key={row.capability} row={row} />) : <SignalBadge signal="no evidence" />}
+                    {visibleRows.map((row) => <CapabilitySignalBadge key={row.capability} row={row} />)}
                   </span>
                 </button>
               );
@@ -571,25 +769,6 @@ function App() {
         </aside>
 
         <section className="detail" aria-label="Facility evidence detail">
-          <div className="summary-strip">
-            <div className="metric">
-              <span>Facilities</span>
-              <strong>{formatCount(metrics.facilities)}</strong>
-            </div>
-            <div className="metric">
-              <span>Strong rows</span>
-              <strong>{formatCount(metrics.strong)}</strong>
-            </div>
-            <div className="metric">
-              <span>Needs review</span>
-              <strong>{formatCount(metrics.review)}</strong>
-            </div>
-            <div className="metric">
-              <span>No evidence rows</span>
-              <strong>{formatCount(metrics.none)}</strong>
-            </div>
-          </div>
-
           <div className="facility-title">
             <div>
               <h2>{selectedFacility?.name || "Select a facility"}</h2>
@@ -599,14 +778,26 @@ function App() {
                   : "Evidence matrix will appear here."}
               </p>
             </div>
+            <div className="facility-actions">
+              <button className="primary-button" type="button" onClick={openRatingForm} disabled={!selectedFacility}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M4 5h16M4 12h10M4 19h7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                  <path d="M17 14l2 2 4-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                Review flagged
+              </button>
+              {selectedSavedRating && <span className="saved-rating">Rating {selectedSavedRating.rating} / 5</span>}
+            </div>
           </div>
+
+          <FacilityMap facility={selectedFacility} />
 
           <div className="matrix">
             <table>
               <thead>
                 <tr>
                   <th style={{ width: "18%" }}>Capability</th>
-                  <th style={{ width: "24%" }}>Trust signal</th>
+                  <th style={{ width: "24%" }}>Signal</th>
                   <th style={{ width: "18%" }}>Score</th>
                   <th>Explanation</th>
                 </tr>
@@ -685,8 +876,75 @@ function App() {
         </section>
       </main>
       )}
+      {ratingOpen && selectedFacility && (
+        <div className="modal-backdrop" role="presentation" onMouseDown={() => setRatingOpen(false)}>
+          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="ratingModalTitle" onMouseDown={(event) => event.stopPropagation()}>
+            <div className="modal-head">
+              <div>
+                <div className="eyebrow">Personalized rating</div>
+                <h3 id="ratingModalTitle">{selectedFacility.name}</h3>
+                <p>{[selectedFacility.city, selectedFacility.state, selectedFacility.postcode].filter(Boolean).join(" | ") || "Location details unavailable"}</p>
+              </div>
+              <button className="icon-button" type="button" title="Close rating form" aria-label="Close rating form" onClick={() => setRatingOpen(false)}>
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
+            <form className="rating-form" onSubmit={submitRating}>
+              <div className="form-grid">
+                <div className="field">
+                  <label htmlFor="ratingReviewer">Reviewer</label>
+                  <input
+                    id="ratingReviewer"
+                    value={ratingForm.reviewer}
+                    onChange={(event) => updateRatingForm("reviewer", event.target.value)}
+                    placeholder="Optional"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="ratingScore">Rating</label>
+                  <select id="ratingScore" value={ratingForm.rating} onChange={(event) => updateRatingForm("rating", event.target.value)}>
+                    <option value="5">5 - Excellent</option>
+                    <option value="4">4 - Strong</option>
+                    <option value="3">3 - Moderate</option>
+                    <option value="2">2 - Limited</option>
+                    <option value="1">1 - Poor</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label htmlFor="ratingConfidence">Confidence</label>
+                  <select id="ratingConfidence" value={ratingForm.confidence} onChange={(event) => updateRatingForm("confidence", event.target.value)}>
+                    <option value="medium">Medium</option>
+                    <option value="high">High</option>
+                    <option value="low">Low</option>
+                  </select>
+                </div>
+                <div className="field field-wide">
+                  <label htmlFor="ratingNotes">Notes</label>
+                  <textarea
+                    id="ratingNotes"
+                    value={ratingForm.notes}
+                    onChange={(event) => updateRatingForm("notes", event.target.value)}
+                    rows={5}
+                    placeholder="Add local context, visit notes, or known service details"
+                  />
+                </div>
+              </div>
+              <div className="modal-actions">
+                <button className="secondary-button" type="button" onClick={() => setRatingOpen(false)}>
+                  Cancel
+                </button>
+                <button className="primary-button" type="submit">
+                  Submit rating
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
       <div className={`toast ${toast ? "show" : ""}`} role="status" aria-live="polite">
-        {signalFilter === "weak evidence" ? "Flagged review queue active" : "Filters reset"}
+        {toastMessage}
       </div>
     </div>
   );
