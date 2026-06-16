@@ -160,6 +160,10 @@ function compareTrustRows(left: TrustRow, right: TrustRow): number {
   return CAPABILITIES.indexOf(left.capability) - CAPABILITIES.indexOf(right.capability);
 }
 
+function strongSignalCount(rows: TrustRow[]): number {
+  return rows.filter((row) => displayTrustSignal(row) === "strong evidence").length;
+}
+
 function rowKey(row: TrustRow): string {
   const facilityId = row.unique_id || `${row.name || "unknown"}-${row.address_city || ""}-${row.address_zipOrPostcode || ""}`;
   return `${facilityId}::${row.capability}`;
@@ -492,6 +496,8 @@ function App() {
       facility.rows.push(row);
     }
     return Array.from(grouped.values()).sort((left, right) => {
+      const strongDiff = strongSignalCount(right.rows) - strongSignalCount(left.rows);
+      if (strongDiff !== 0) return strongDiff;
       const leftRisk = Math.min(...left.rows.map(rowRisk));
       const rightRisk = Math.min(...right.rows.map(rowRisk));
       return leftRisk - rightRisk || left.name.localeCompare(right.name);
@@ -722,7 +728,7 @@ function App() {
               <div className="eyebrow">Review queue</div>
               <div className="rail-status">
                 {loading && <Spinner label="Loading review queue" />}
-                <span>{loading ? "Loading trust rows" : "Sorted by signal strength"}</span>
+                <span>{loading ? "Loading trust rows" : "Sorted by strong signals"}</span>
               </div>
             </div>
             <span className="count-pill">{formatCount(facilities.length)}</span>
