@@ -99,6 +99,71 @@ def test_evidence_api_filters_by_facility_and_capability(monkeypatch):
 
     assert response.status_code == 200
     assert [row["capability"] for row in response.json()] == ["icu"]
+    assert response.json()[0]["relevant_evidence_items"] == ["Ventilator"]
+    assert response.json()[0]["relevant_evidence_source"] == "rule_terms"
+
+
+def test_evidence_api_uses_databricks_model_for_relevant_items(monkeypatch):
+    calls: list[str] = []
+    evidence_df = pd.DataFrame(
+        [
+            {
+                "unique_id": "facility-1",
+                "capability": "icu",
+                "source_field": "equipment",
+                "matched_text": "Ventilator support, intensive care monitors, and unrelated text",
+                "match_strength": "strong",
+                "evidence_reason": "critical care equipment",
+                "score": 3,
+            }
+        ]
+    )
+
+    def fake_query(sql_text: str) -> pd.DataFrame:
+        calls.append(sql_text)
+        return pd.DataFrame(
+            [
+                {
+                    "request_index": 0,
+                    "relevant_evidence_items": "Ventilator support | intensive care monitors | not in source",
+                }
+            ]
+        )
+
+    monkeypatch.setenv("TRUST_DESK_CHAT_MODEL_ENDPOINT", "databricks-meta-llama-3-3-70b-instruct")
+    monkeypatch.setattr(server, "_query", fake_query)
+    monkeypatch.setattr(server, "load_data", lambda: (pd.DataFrame(columns=server.TRUST_COLUMNS), evidence_df))
+
+    response = TestClient(server.app).get("/api/evidence", params={"unique_id": "facility-1", "capability": "icu"})
+
+    assert response.status_code == 200
+    assert "ai_query" in calls[0]
+    body = response.json()[0]
+    assert body["relevant_evidence_source"] == "databricks_ai"
+    assert body["relevant_evidence_items"] == ["Ventilator support", "intensive care monitors"]
+
+
+def test_evidence_api_provides_highlight_item_when_rules_do_not_match(monkeypatch):
+    evidence_df = pd.DataFrame(
+        [
+            {
+                "unique_id": "facility-1",
+                "capability": "icu",
+                "source_field": "description",
+                "matched_text": "Advanced monitoring beds are available",
+                "match_strength": "weak",
+                "evidence_reason": "manual evidence",
+                "score": 1,
+            }
+        ]
+    )
+    monkeypatch.delenv("TRUST_DESK_CHAT_MODEL_ENDPOINT", raising=False)
+    monkeypatch.setattr(server, "load_data", lambda: (pd.DataFrame(columns=server.TRUST_COLUMNS), evidence_df))
+
+    response = TestClient(server.app).get("/api/evidence", params={"unique_id": "facility-1", "capability": "icu"})
+
+    assert response.status_code == 200
+    assert response.json()[0]["relevant_evidence_items"] == ["Advanced monitoring beds are"]
 
 
 def test_chat_api_answers_from_loaded_results(monkeypatch):
@@ -143,6 +208,7 @@ def test_chat_api_answers_from_loaded_results(monkeypatch):
     assert body["source"] == "result_summary"
     assert "City Hospital" in body["answer"]
     assert "Ventilator support" in body["answer"]
+    assert len(body["answer"].split()) <= 100
 
 
 def test_chat_api_uses_configured_databricks_model(monkeypatch):
@@ -174,7 +240,7 @@ def test_chat_api_uses_configured_databricks_model(monkeypatch):
 
     def fake_query(sql_text: str) -> pd.DataFrame:
         calls.append(sql_text)
-        return pd.DataFrame([{"answer": "City Hospital has strong ICU evidence from ventilator support."}])
+        return pd.DataFrame([{"answer": " ".join(["City Hospital has strong ICU evidence from ventilator support."] * 30)}])
 
     monkeypatch.setenv("TRUST_DESK_CHAT_MODEL_ENDPOINT", "databricks-meta-llama-3-3-70b-instruct")
     monkeypatch.setattr(server, "load_data", lambda: (trust_df, evidence_df))
@@ -183,7 +249,9 @@ def test_chat_api_uses_configured_databricks_model(monkeypatch):
     response = TestClient(server.app).post("/api/chat", json={"question": "Explain the ICU result."})
 
     assert response.status_code == 200
-    assert response.json()["source"] == "databricks_ai"
+    body = response.json()
+    assert body["source"] == "databricks_ai"
+    assert len(body["answer"].split()) <= 100
     assert "ai_query" in calls[0]
     assert "databricks-meta-llama-3-3-70b-instruct" in calls[0]
 

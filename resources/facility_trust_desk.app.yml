@@ -41,6 +41,8 @@ resources:
             value: ${var.schema}
           - name: TRUST_DESK_WAREHOUSE_ID
             value: ${var.sql_warehouse_id}
+          - name: TRUST_DESK_CHAT_MODEL_ENDPOINT
+            value: databricks-meta-llama-3-3-70b-instruct
           - name: TRUST_DESK_SHOW_DEBUG_STATUS
             value: "false"
           - name: TRUST_DESK_SHOW_DEBUG_ON_EMPTY

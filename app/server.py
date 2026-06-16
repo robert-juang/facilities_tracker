@@ -22,6 +22,7 @@ if SRC_PATH.exists():
     sys.path.insert(0, str(SRC_PATH))
 
 from facilities_tracker.capabilities import CAPABILITIES as TRACKED_CAPABILITIES  # noqa: E402
+from facilities_tracker.capabilities import CAPABILITY_RULES  # noqa: E402
 from facilities_tracker.capabilities import EVIDENCE_FIELDS  # noqa: E402
 from facilities_tracker.capabilities import (  # noqa: E402
     MAX_FACILITY_NAME_LENGTH,
@@ -139,6 +140,8 @@ EVIDENCE_COLUMNS = [
     "matched_text",
     "match_strength",
     "evidence_reason",
+    "relevant_evidence_items",
+    "relevant_evidence_source",
     "score",
 ]
 LAST_LOAD_DEBUG: dict[str, Any] = {
@@ -1134,7 +1137,7 @@ def _local_chat_answer(context_items: list[dict[str, Any]]) -> str:
             f"with score {item['score']}/{MAX_SCORE}. {evidence or 'No matched evidence text is available.'}"
         )
     lines.append("I only used the loaded facility result rows and evidence snippets.")
-    return "\n".join(lines)
+    return _word_limited("\n".join(lines), 100)
 
 
 def _databricks_chat_answer(question: str, context_text: str) -> str | None:
@@ -1144,7 +1147,7 @@ def _databricks_chat_answer(question: str, context_text: str) -> str | None:
     prompt = (
         "You are TrustLens Health's dashboard assistant. Answer the user using only the provided "
         "facility result context. Be concise, mention facility names and signals when relevant, "
-        "and say when the loaded data is insufficient.\n\n"
+        "and say when the loaded data is insufficient. Keep the answer under 100 words.\n\n"
         f"Context:\n{context_text}\n\nQuestion: {question}"
     )
     sql_text = f"SELECT ai_query({_sql_string(endpoint)}, {_sql_string(prompt)}) AS answer"
@@ -1158,7 +1161,137 @@ def _databricks_chat_answer(question: str, context_text: str) -> str | None:
         return None
     answer = str(answer_df.iloc[0]["answer"] or "").strip()
     logger.info("chat_ai_query_done has_answer=%s", bool(answer))
-    return answer or None
+    return _word_limited(answer, 100) if answer else None
+
+
+def _parse_evidence_items(value: Any, matched_text: Any, limit: int = 5) -> list[str]:
+    text = str(matched_text or "")
+    if not text:
+        return []
+    lower_text = text.lower()
+    raw = str(value or "")
+    candidates = re.split(r"\s*(?:\||\n|;)\s*", raw)
+    items: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        cleaned = re.sub(r"^\s*(?:[-*]|\d+[.)])\s*", "", candidate).strip().strip("\"'")
+        cleaned = re.sub(r"\s+", " ", cleaned)
+        if len(cleaned) < 3:
+            continue
+        start = lower_text.find(cleaned.lower())
+        if start == -1:
+            continue
+        exact = text[start : start + len(cleaned)]
+        key = exact.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        items.append(exact)
+        if len(items) >= limit:
+            break
+    return items
+
+
+def _fallback_relevant_evidence_items(record: dict[str, Any], limit: int = 5) -> list[str]:
+    text = str(record.get("matched_text") or "")
+    capability = str(record.get("capability") or "")
+    if not text:
+        return []
+    items: list[str] = []
+    seen: set[str] = set()
+    rules = [rule for rule in CAPABILITY_RULES if rule.capability == capability]
+    for rule in rules:
+        for match in re.finditer(rule.pattern, text, flags=re.IGNORECASE):
+            item = re.sub(r"\s+", " ", match.group(0)).strip()
+            key = item.lower()
+            if item and key not in seen:
+                seen.add(key)
+                items.append(item)
+                if len(items) >= limit:
+                    return items
+    reason = str(record.get("evidence_reason") or "")
+    for token in re.findall(r"[A-Za-z][A-Za-z0-9 /-]{2,}", reason):
+        if token.lower() in text.lower() and token.lower() not in seen:
+            seen.add(token.lower())
+            items.append(token)
+            if len(items) >= limit:
+                break
+    if not items:
+        phrase = " ".join(re.findall(r"[A-Za-z0-9][A-Za-z0-9/-]*", text)[:4]).strip()
+        if phrase:
+            items.append(phrase)
+    return items
+
+
+def _apply_evidence_relevance(evidence_df: pd.DataFrame) -> pd.DataFrame:
+    prepared = evidence_df.copy()
+    if prepared.empty:
+        return prepared
+
+    for column in EVIDENCE_COLUMNS:
+        if column not in prepared.columns:
+            prepared[column] = None
+
+    endpoint = _chat_model_endpoint()
+    max_rows = int(os.environ.get("TRUST_DESK_EVIDENCE_LLM_MAX_ROWS", "20"))
+    max_chars = int(os.environ.get("TRUST_DESK_EVIDENCE_LLM_TEXT_CHARS", "1600"))
+    ai_items: dict[int, list[str]] = {}
+
+    if endpoint:
+        values: list[str] = []
+        index_lookup: dict[int, int] = {}
+        for request_index, (row_index, row) in enumerate(prepared.head(max_rows).iterrows()):
+            matched_text = str(row.get("matched_text") or "")
+            if not matched_text:
+                continue
+            index_lookup[request_index] = int(row_index)
+            prompt = (
+                "List up to five short exact phrases copied from the matched text that are relevant evidence "
+                "that this hospital is good for the capability. Return only phrases separated by |. "
+                f"Capability: {row.get('capability')}. Source field: {row.get('source_field')}. "
+                f"Matched text: {matched_text[:max_chars]}"
+            )
+            values.append(f"({request_index}, {_sql_string(prompt)})")
+
+        if values:
+            sql_text = f"""
+                WITH prompts(request_index, prompt) AS (
+                  SELECT * FROM VALUES {", ".join(values)}
+                )
+                SELECT request_index, ai_query({_sql_string(endpoint)}, prompt) AS relevant_evidence_items
+                FROM prompts
+            """
+            logger.info("evidence_relevance_ai_query_start endpoint=%s rows=%s", endpoint, len(values))
+            try:
+                relevance_df = _query(sql_text)
+                for record in relevance_df.to_dict("records"):
+                    request_index = int(record.get("request_index"))
+                    row_index = index_lookup.get(request_index)
+                    if row_index is None:
+                        continue
+                    matched_text = prepared.loc[row_index, "matched_text"]
+                    items = _parse_evidence_items(record.get("relevant_evidence_items"), matched_text)
+                    if items:
+                        ai_items[row_index] = items
+                logger.info("evidence_relevance_ai_query_done rows=%s hits=%s", len(values), len(ai_items))
+            except Exception:
+                logger.exception("evidence_relevance_ai_query_failed endpoint=%s", endpoint)
+
+    relevant_items: list[list[str]] = []
+    relevant_sources: list[str] = []
+    for row_index, row in prepared.iterrows():
+        items = ai_items.get(int(row_index))
+        if items:
+            relevant_items.append(items)
+            relevant_sources.append("databricks_ai")
+            continue
+        fallback = _fallback_relevant_evidence_items(row.to_dict())
+        relevant_items.append(fallback)
+        relevant_sources.append("rule_terms" if fallback else "none")
+
+    prepared["relevant_evidence_items"] = relevant_items
+    prepared["relevant_evidence_source"] = relevant_sources
+    return prepared
 
 
 @app.get("/api/trust")
@@ -1242,7 +1375,7 @@ def get_evidence(unique_id: str = Query(...), capability: str = Query(...)) -> l
         (evidence_df["unique_id"].astype(str) == str(unique_id))
         & (evidence_df["capability"].astype(str) == str(capability))
     ]
-    records = _records(filtered, EVIDENCE_COLUMNS)
+    records = _records(_apply_evidence_relevance(filtered), EVIDENCE_COLUMNS)
     logger.info("api_evidence_done unique_id=%s capability=%s rows=%s", unique_id, capability, len(records))
     return records
 

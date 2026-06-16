@@ -993,7 +993,7 @@ html[data-theme="dark"] .reason-chip-name {
   align-items: center;
   cursor: pointer;
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
+  grid-template-columns: 20px minmax(0, 1fr);
   gap: 12px;
   list-style: none;
   padding: 14px;
@@ -1035,75 +1035,45 @@ html[data-theme="dark"] .reason-chip-name {
   white-space: nowrap;
 }
 
-.evidence-summary-meta {
-  align-items: center;
-  display: inline-flex;
-  gap: 8px;
-  justify-content: flex-end;
-}
-
-.evidence-score {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 800;
-  white-space: nowrap;
-}
-
 .evidence-dropdown-body {
   border-top: 1px solid var(--line);
   display: grid;
-  gap: 14px;
+  gap: 12px;
   padding: 14px;
 }
 
-.evidence-facts {
-  display: grid;
-  gap: 10px;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.evidence-facts > div {
-  background: var(--panel-3);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  display: grid;
-  gap: 6px;
-  min-height: 72px;
-  padding: 10px;
-}
-
-.evidence-facts span,
-.evidence-text > span {
+.matched-evidence > span {
   color: var(--muted);
   font-size: 12px;
   font-weight: 800;
   text-transform: uppercase;
 }
 
-.evidence-text {
+.matched-evidence {
   display: grid;
   gap: 8px;
 }
 
-.evidence-text p {
-  background: var(--panel-3);
-  border: 1px solid var(--line);
+.matched-evidence p {
+  background: color-mix(in srgb, var(--accent-bg) 28%, var(--panel-3));
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   border-radius: 8px;
   font-size: 13px;
   line-height: 1.55;
   margin: 0;
-  max-height: 220px;
+  max-height: 150px;
   overflow: auto;
   padding: 12px;
   white-space: pre-wrap;
 }
 
-.evidence-text mark {
-  background: var(--partial-bg);
-  border-radius: 4px;
-  color: var(--text);
+.matched-evidence mark {
+  background: color-mix(in srgb, var(--accent) 20%, var(--panel));
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  border-radius: 6px;
+  color: var(--accent);
   font-weight: 850;
-  padding: 1px 3px;
+  padding: 2px 5px;
 }
 
 .toast {
@@ -1151,7 +1121,7 @@ html[data-theme="dark"] .reason-chip-name {
   box-shadow: var(--shadow);
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  max-height: min(560px, calc(100vh - 104px));
+  max-height: min(720px, calc(100vh - 88px));
   overflow: hidden;
   width: min(390px, calc(100vw - 36px));
 }
@@ -1184,7 +1154,7 @@ html[data-theme="dark"] .reason-chip-name {
 .chat-messages {
   display: grid;
   gap: 10px;
-  max-height: 380px;
+  max-height: 540px;
   overflow: auto;
   padding: 12px;
 }
@@ -1208,6 +1178,14 @@ html[data-theme="dark"] .reason-chip-name {
   background: var(--accent-bg);
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   justify-self: end;
+}
+
+.chat-message mark {
+  background: var(--accent-bg);
+  border-radius: 4px;
+  color: var(--text);
+  font-weight: 850;
+  padding: 1px 3px;
 }
 
 .chat-message.loading {
@@ -1320,14 +1298,6 @@ html[data-theme="dark"] .reason-chip-name {
     grid-template-columns: 20px minmax(0, 1fr);
   }
 
-  .evidence-summary-meta {
-    grid-column: 2;
-    justify-content: flex-start;
-  }
-
-  .evidence-facts {
-    grid-template-columns: 1fr;
-  }
 }
 
 @media (max-width: 820px) {

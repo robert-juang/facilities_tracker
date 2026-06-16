@@ -23,16 +23,6 @@ const SIGNAL_LABEL: Record<string, string> = {
   "partial evidence": "Partial",
   "weak evidence": "Weak"
 };
-const EVIDENCE_HIGHLIGHT_TERMS: Record<string, string[]> = {
-  icu: ["icu", "intensive care", "critical care", "ventilator", "ventilation", "life support"],
-  maternity: ["maternity", "maternal", "obstetric", "obstetrics", "labor", "delivery", "birthing"],
-  emergency: ["emergency", "urgent", "casualty", "accident", "24/7", "24 hour"],
-  oncology: ["oncology", "cancer", "chemotherapy", "radiation", "radiotherapy"],
-  trauma: ["trauma", "accident", "emergency", "critical care"],
-  nicu: ["nicu", "neonatal", "newborn", "incubator", "premature"]
-};
-const EVIDENCE_STOP_WORDS = new Set(["and", "for", "from", "into", "match", "matched", "reason", "source", "strong", "weak", "partial", "field", "term"]);
-
 type Theme = "dark" | "light";
 
 type TrustRow = {
@@ -63,12 +53,15 @@ type EvidenceRow = {
   matched_text: string | null;
   match_strength: string | null;
   evidence_reason: string | null;
+  relevant_evidence_items: string[] | string | null;
+  relevant_evidence_source: string | null;
   score: number;
 };
 
 type ChatMessage = {
   role: "assistant" | "user";
   content: string;
+  query?: string;
 };
 
 type ChatResponse = {
@@ -190,24 +183,94 @@ function titleCase(value: string): string {
   return value.replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
+function formatReasonText(value: string | null | undefined, fallback: string): string {
+  const text = String(value || fallback).trim();
+  return titleCase(text);
+}
+
 function evidenceKey(row: EvidenceRow, index: number): string {
   return `${row.source_field || "unknown"}-${row.match_strength || "match"}-${row.evidence_reason || "reason"}-${index}`;
 }
 
-function evidenceHighlightTerms(row: EvidenceRow, capability: string): string[] {
-  const reasonTerms = (row.evidence_reason || "")
-    .toLowerCase()
-    .split(/[^a-z0-9/]+/)
-    .filter((term) => term.length >= 3 && !EVIDENCE_STOP_WORDS.has(term));
-  return Array.from(new Set([...(EVIDENCE_HIGHLIGHT_TERMS[capability] || [capability]), ...reasonTerms])).sort((left, right) => right.length - left.length);
+function parseRelevantEvidenceItems(row: EvidenceRow): string[] {
+  const raw = row.relevant_evidence_items;
+  if (Array.isArray(raw)) return raw.map((item) => String(item).trim()).filter(Boolean);
+  return String(raw || "")
+    .split("|")
+    .map((item) => item.trim())
+    .filter(Boolean);
 }
 
-function highlightedEvidenceText(text: string | null, row: EvidenceRow, capability: string): ReactNode {
+function firstHighlightFallback(text: string): string {
+  const firstUsefulWord = text.match(/[A-Za-z0-9][A-Za-z0-9/-]{2,}/);
+  return firstUsefulWord?.[0] || text.split(/\s+/)[0] || "";
+}
+
+function evidenceExcerpt(text: string | null, items: string[]): { text: string; highlights: string[] } {
+  if (!text) return { text: "", highlights: [] };
+  const fallbackWords = 32;
+  const contextWords = 2;
+  const maxSnippets = 4;
+  const fallback = text.split(/\s+/).slice(0, fallbackWords).join(" ");
+  const fallbackHighlight = firstHighlightFallback(fallback);
+  if (!items.length) return { text: fallback, highlights: fallbackHighlight ? [fallbackHighlight] : [] };
+
+  const lowerText = text.toLowerCase();
+  const words = Array.from(text.matchAll(/\S+/g)).map((match) => ({
+    text: match[0],
+    start: match.index || 0,
+    end: (match.index || 0) + match[0].length
+  }));
+  const ranges = items
+    .map((item): { range: [number, number]; item: string } | null => {
+      const itemStart = lowerText.indexOf(item.toLowerCase());
+      if (itemStart < 0) return null;
+      const itemEnd = itemStart + item.length;
+      const firstWordIndex = words.findIndex((word) => word.end > itemStart);
+      if (firstWordIndex < 0) return null;
+      let lastWordIndex = firstWordIndex;
+      for (let index = words.length - 1; index >= firstWordIndex; index -= 1) {
+        if (words[index].start < itemEnd) {
+          lastWordIndex = index;
+          break;
+        }
+      }
+      return {
+        range: [Math.max(0, firstWordIndex - contextWords), Math.min(words.length - 1, lastWordIndex + contextWords)],
+        item
+      };
+    })
+    .filter((entry): entry is { range: [number, number]; item: string } => entry !== null && entry.range[0] <= entry.range[1])
+    .sort((left, right) => left.range[0] - right.range[0]);
+
+  if (!ranges.length) return { text: fallback, highlights: fallbackHighlight ? [fallbackHighlight] : [] };
+
+  const selectedHighlights = Array.from(new Set(ranges.slice(0, maxSnippets).map((entry) => entry.item)));
+  const merged = ranges.reduce<Array<[number, number]>>((snippets, entry) => {
+    const range = entry.range;
+    const previous = snippets[snippets.length - 1];
+    if (previous && range[0] <= previous[1] + 1) {
+      previous[1] = Math.max(previous[1], range[1]);
+    } else if (snippets.length < maxSnippets) {
+      snippets.push([...range]);
+    }
+    return snippets;
+  }, []);
+
+  const excerpt = merged
+    .map(([start, end]) => words.slice(start, end + 1).map((word) => word.text).join(" "))
+    .join(" | ");
+  return { text: excerpt, highlights: selectedHighlights.length ? selectedHighlights : [firstHighlightFallback(excerpt)].filter(Boolean) };
+}
+
+function highlightedEvidenceText(text: string | null, items: string[]): ReactNode {
   if (!text) return "No matched text available.";
+  const terms = Array.from(new Set(items.map((item) => item.trim()).filter(Boolean))).sort((left, right) => right.length - left.length);
+  if (!terms.length) return text;
+
   const lowerText = text.toLowerCase();
   const ranges: Array<[number, number]> = [];
-
-  for (const term of evidenceHighlightTerms(row, capability)) {
+  for (const term of terms) {
     const lowerTerm = term.toLowerCase();
     let start = lowerText.indexOf(lowerTerm);
     while (start !== -1) {
@@ -215,7 +278,56 @@ function highlightedEvidenceText(text: string | null, row: EvidenceRow, capabili
       start = lowerText.indexOf(lowerTerm, start + lowerTerm.length);
     }
   }
+  if (!ranges.length) return text;
 
+  const merged = ranges
+    .sort((left, right) => left[0] - right[0] || right[1] - left[1])
+    .reduce<Array<[number, number]>>((items, range) => {
+      const previous = items[items.length - 1];
+      if (previous && range[0] <= previous[1]) {
+        previous[1] = Math.max(previous[1], range[1]);
+      } else {
+        items.push([...range]);
+      }
+      return items;
+    }, []);
+
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  merged.forEach(([start, end], index) => {
+    if (cursor < start) nodes.push(text.slice(cursor, start));
+    nodes.push(<mark key={`${start}-${end}-${index}`}>{text.slice(start, end)}</mark>);
+    cursor = end;
+  });
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return nodes;
+}
+
+function chatHighlightTerms(query: string | undefined): string[] {
+  if (!query) return [];
+  const stopWords = new Set(["about", "what", "which", "where", "when", "why", "how", "does", "with", "from", "have", "hospital", "facility", "result", "results"]);
+  return Array.from(
+    new Set(
+      query
+        .toLowerCase()
+        .match(/[a-z0-9]+/g)
+        ?.filter((term) => term.length >= 3 && !stopWords.has(term)) || []
+    )
+  ).sort((left, right) => right.length - left.length);
+}
+
+function highlightedChatText(text: string, query?: string): ReactNode {
+  const terms = chatHighlightTerms(query);
+  if (!terms.length) return text;
+  const lowerText = text.toLowerCase();
+  const ranges: Array<[number, number]> = [];
+  for (const term of terms) {
+    let start = lowerText.indexOf(term);
+    while (start !== -1) {
+      ranges.push([start, start + term.length]);
+      start = lowerText.indexOf(term, start + term.length);
+    }
+  }
   if (!ranges.length) return text;
 
   const merged = ranges
@@ -417,14 +529,13 @@ function CapabilitySignalBadge({ row }: { row: TrustRow }) {
   return <span className={`signal ${signalClass(signal)}`}>{row.capability.toUpperCase()}</span>;
 }
 
-function EvidenceStrengthBadge({ strength }: { strength: string | null }) {
-  return <SignalBadge signal={strength === "strong" ? "strong evidence" : "weak evidence"} />;
-}
-
-function EvidenceDropdowns({ capability, rows }: { capability: string; rows: EvidenceRow[] }) {
+function EvidenceDropdowns({ rows }: { rows: EvidenceRow[] }) {
   return (
     <div className="evidence-dropdowns">
-      {rows.map((row, index) => (
+      {rows.map((row, index) => {
+        const relevantItems = parseRelevantEvidenceItems(row);
+        const excerpt = evidenceExcerpt(row.matched_text, relevantItems);
+        return (
         <details className="evidence-dropdown" key={evidenceKey(row, index)} open={index === 0}>
           <summary>
             <span className="evidence-caret" aria-hidden="true">
@@ -434,35 +545,18 @@ function EvidenceDropdowns({ capability, rows }: { capability: string; rows: Evi
             </span>
             <span className="evidence-summary-main">
               <strong>{row.source_field || "Unknown source"}</strong>
-              <span>{row.evidence_reason || "Evidence used for this signal."}</span>
-            </span>
-            <span className="evidence-summary-meta">
-              <EvidenceStrengthBadge strength={row.match_strength} />
-              <span className="evidence-score">{cappedScore(row.score)} / 6</span>
+              <span>{formatReasonText(row.evidence_reason, "Evidence used for this signal.")}</span>
             </span>
           </summary>
           <div className="evidence-dropdown-body">
-            <div className="evidence-facts" aria-label="Evidence attributes">
-              <div>
-                <span>Match strength</span>
-                <EvidenceStrengthBadge strength={row.match_strength} />
-              </div>
-              <div>
-                <span>Score</span>
-                <strong>{cappedScore(row.score)} / 6</strong>
-              </div>
-              <div>
-                <span>Evidence</span>
-                <strong>{row.source_field || "Unknown"}</strong>
-              </div>
-            </div>
-            <div className="evidence-text">
-              <span>Matched text</span>
-              <p>{highlightedEvidenceText(row.matched_text, row, capability)}</p>
+            <div className="matched-evidence">
+              <span>Matched</span>
+              <p>{highlightedEvidenceText(excerpt.text, excerpt.highlights)}</p>
             </div>
           </div>
         </details>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -780,7 +874,7 @@ function App() {
       })
     })
       .then((data) => {
-        setChatMessages((current) => [...current, { role: "assistant", content: data.answer }]);
+        setChatMessages((current) => [...current, { role: "assistant", content: data.answer, query: question }]);
         if (data.source === "databricks_ai") {
           console.info("[TrustLens Health] chat_answered_with_databricks", { contextCount: data.context_count });
         }
@@ -789,7 +883,7 @@ function App() {
         console.error("[TrustLens Health] chat_failed", caught);
         setChatMessages((current) => [
           ...current,
-          { role: "assistant", content: "I could not answer that right now because the result data or Databricks chat endpoint was unavailable." }
+          { role: "assistant", content: "I could not answer that right now because the result data or Databricks chat endpoint was unavailable.", query: question }
         ]);
       })
       .finally(() => setChatLoading(false));
@@ -1015,7 +1109,7 @@ function App() {
                             <div className="matrix-evidence-panel">
                               {evidenceLoading && <EvidenceLoadingState />}
                               {!evidenceLoading && evidence.length === 0 && <div className="evidence-empty">No matched internal evidence for this facility and capability.</div>}
-                              {!evidenceLoading && evidence.length > 0 && <EvidenceDropdowns capability={row.capability} rows={evidence} />}
+                              {!evidenceLoading && evidence.length > 0 && <EvidenceDropdowns rows={evidence} />}
                             </div>
                           </td>
                         </tr>
@@ -1040,16 +1134,11 @@ function App() {
                 <strong>TrustLens Assistant</strong>
                 <span>Answers from loaded Databricks results</span>
               </div>
-              <button className="icon-button" type="button" aria-label="Close chat" title="Close chat" onClick={() => setChatOpen(false)}>
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                </svg>
-              </button>
             </div>
             <div className="chat-messages" aria-live="polite">
               {chatMessages.map((message, index) => (
                 <div className={`chat-message ${message.role}`} key={`${message.role}-${index}`}>
-                  {message.content}
+                  {message.role === "assistant" ? highlightedChatText(message.content, message.query) : message.content}
                 </div>
               ))}
               {chatLoading && (
