@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import logging
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -12,6 +13,7 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -126,6 +128,7 @@ TRUST_COLUMNS = [
     "strong_evidence_count",
     "weak_evidence_count",
     "suspicious_evidence_count",
+    "reason",
     "trust_explanation",
     "search_text",
 ]
@@ -145,6 +148,12 @@ LAST_LOAD_DEBUG: dict[str, Any] = {
 
 
 app = FastAPI(title="TrustLens Health")
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=1000)
+    selected_facility_id: str | None = None
+    selected_capability: str | None = None
 
 
 def _env_bool(name: str, default: bool) -> bool:
@@ -453,6 +462,7 @@ def _local_fallback() -> tuple[pd.DataFrame, pd.DataFrame]:
                     "strong_evidence_count": strong_count,
                     "weak_evidence_count": weak_count,
                     "suspicious_evidence_count": suspicious_count,
+                    "reason": _source_columns_from_evidence(items),
                     "trust_explanation": (
                         f"Found {len(items)} local evidence match(es), including {strong_count} strong match(es)."
                         if items
@@ -699,6 +709,50 @@ def _source_search_text(record: dict[str, Any]) -> str:
     return " ".join(values)
 
 
+def _clean_reason(value: Any) -> str | None:
+    cleaned = _clean_value(value)
+    if cleaned is None:
+        return None
+    text = re.sub(r"\s+", " ", str(cleaned)).strip()
+    return text or None
+
+
+def _word_limited(value: Any, limit: int) -> str:
+    cleaned = re.sub(r"\s+", " ", str(value or "")).strip()
+    return " ".join(cleaned.split()[:limit])
+
+
+def _sql_string(value: Any) -> str:
+    return "'" + str(value or "").replace("'", "''") + "'"
+
+
+def _source_columns_from_evidence(items: list[dict[str, Any]] | None = None) -> str:
+    columns = [str(item.get("source_field") or "").strip() for item in items or [] if item.get("source_field")]
+    if not columns:
+        columns = list(EVIDENCE_FIELDS)
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for column in columns:
+        if column in seen:
+            continue
+        seen.add(column)
+        unique.append(column)
+    return ", ".join(unique)
+
+
+def _clean_source_columns(value: Any) -> str | None:
+    cleaned = _clean_value(value)
+    if cleaned is None:
+        return None
+    columns = [column.strip() for column in str(cleaned).split(",") if column.strip()]
+    return ", ".join(dict.fromkeys(columns)) or None
+
+
+def _sql_string(value: Any) -> str:
+    return "'" + str(value or "").replace("'", "''") + "'"
+
+
 def _deduplicate_output_rows(trust_df: pd.DataFrame, evidence_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     trust_before = len(trust_df)
     evidence_before = len(evidence_df)
@@ -764,6 +818,7 @@ def _build_trust_from_facilities(facilities: pd.DataFrame) -> tuple[pd.DataFrame
                     "strong_evidence_count": strong_count,
                     "weak_evidence_count": weak_count,
                     "suspicious_evidence_count": suspicious_count,
+                    "reason": _source_columns_from_evidence(items),
                     "trust_explanation": (
                         f"Found {len(items)} Unity Catalog evidence match(es), including {strong_count} strong match(es)."
                         if items
@@ -870,6 +925,8 @@ def _clean_record(record: dict[str, Any], columns: list[str]) -> dict[str, Any]:
             cleaned["score"] = min(MAX_SCORE, int(cleaned.get("score") or 0))
         except (TypeError, ValueError):
             cleaned["score"] = 0
+    if "reason" in cleaned:
+        cleaned["reason"] = _clean_reason(cleaned.get("reason"))
     if "latitude" in cleaned:
         cleaned["latitude"] = _clean_coordinate(cleaned.get("latitude"), -90, 90)
     if "longitude" in cleaned:
@@ -916,6 +973,194 @@ def _with_search_text(trust_df: pd.DataFrame, evidence_df: pd.DataFrame) -> pd.D
     ).drop(columns=["search_text_evidence"], errors="ignore")
 
 
+def _with_reasons(trust_df: pd.DataFrame, evidence_df: pd.DataFrame) -> pd.DataFrame:
+    prepared = trust_df.copy()
+    if prepared.empty:
+        return prepared
+    if "reason" not in prepared.columns:
+        prepared["reason"] = None
+    if evidence_df.empty:
+        prepared["reason"] = _source_columns_from_evidence()
+        return prepared
+
+    evidence_prepared = evidence_df.copy()
+    for column in EVIDENCE_COLUMNS:
+        if column not in evidence_prepared.columns:
+            evidence_prepared[column] = None
+
+    evidence_by_key = {
+        (str(unique_id), str(capability)): rows.to_dict("records")
+        for (unique_id, capability), rows in evidence_prepared.groupby(["unique_id", "capability"], dropna=False)
+    }
+    prepared["reason"] = prepared.apply(
+        lambda row: _source_columns_from_evidence(
+            evidence_by_key.get((str(row.get("unique_id")), str(row.get("capability"))), [])
+        ),
+        axis=1,
+    )
+    return prepared
+
+
+def _chat_model_endpoint() -> str | None:
+    endpoint = os.environ.get("TRUST_DESK_CHAT_MODEL_ENDPOINT", "").strip()
+    return endpoint or None
+
+
+def _chat_tokens(question: str) -> set[str]:
+    return {token for token in re.findall(r"[a-z0-9]+", question.lower()) if len(token) >= 3}
+
+
+def _chat_record_text(record: dict[str, Any]) -> str:
+    return " ".join(
+        str(record.get(column) or "")
+        for column in (
+            "name",
+            "address_city",
+            "address_stateOrRegion",
+            "capability",
+            "trust_signal",
+            "reason",
+            "trust_explanation",
+            "search_text",
+        )
+    ).lower()
+
+
+def _rank_chat_rows(
+    trust_df: pd.DataFrame,
+    question: str,
+    selected_facility_id: str | None,
+    selected_capability: str | None,
+) -> list[dict[str, Any]]:
+    if trust_df.empty:
+        return []
+
+    prepared = trust_df.copy()
+    for column in TRUST_COLUMNS:
+        if column not in prepared.columns:
+            prepared[column] = None
+    tokens = _chat_tokens(question)
+    ranked: list[tuple[int, dict[str, Any]]] = []
+    for record in prepared.to_dict("records"):
+        score = 0
+        if selected_facility_id and str(record.get("unique_id")) == str(selected_facility_id):
+            score += 100
+        if selected_capability and str(record.get("capability")) == str(selected_capability):
+            score += 60
+        text = _chat_record_text(record)
+        score += sum(6 for token in tokens if token in text)
+        score += int(record.get("score") or 0)
+        score += min(int(record.get("evidence_count") or 0), 5)
+        ranked.append((score, record))
+    return [record for _, record in sorted(ranked, key=lambda item: item[0], reverse=True)]
+
+
+def _evidence_snippets_for_chat(evidence_df: pd.DataFrame, unique_id: Any, capability: Any, limit: int = 2) -> list[str]:
+    if evidence_df.empty:
+        return []
+    prepared = evidence_df.copy()
+    for column in EVIDENCE_COLUMNS:
+        if column not in prepared.columns:
+            prepared[column] = None
+    filtered = prepared[
+        (prepared["unique_id"].astype(str) == str(unique_id))
+        & (prepared["capability"].astype(str) == str(capability))
+    ].copy()
+    if filtered.empty:
+        return []
+    filtered["_strength_rank"] = filtered["match_strength"].map(lambda value: 0 if value == "strong" else 1)
+    filtered["_score_rank"] = filtered["score"].map(lambda value: -int(value or 0))
+    snippets: list[str] = []
+    for record in filtered.sort_values(["_strength_rank", "_score_rank"]).head(limit).to_dict("records"):
+        source_field = str(record.get("source_field") or "evidence").replace("_", " ")
+        strength = str(record.get("match_strength") or "match")
+        matched_text = _word_limited(record.get("matched_text"), 22)
+        if matched_text:
+            snippets.append(f"{source_field} ({strength}): {matched_text}")
+    return snippets
+
+
+def _chat_context(
+    trust_df: pd.DataFrame,
+    evidence_df: pd.DataFrame,
+    question: str,
+    selected_facility_id: str | None,
+    selected_capability: str | None,
+) -> tuple[list[dict[str, Any]], str]:
+    max_rows = int(os.environ.get("TRUST_DESK_CHAT_CONTEXT_ROWS", "8"))
+    ranked = _rank_chat_rows(trust_df, question, selected_facility_id, selected_capability)[:max_rows]
+    context_items: list[dict[str, Any]] = []
+    context_lines: list[str] = []
+    for record in ranked:
+        evidence = _evidence_snippets_for_chat(evidence_df, record.get("unique_id"), record.get("capability"))
+        item = {
+            "facility": record.get("name") or "Unknown facility",
+            "city": record.get("address_city") or "",
+            "state": record.get("address_stateOrRegion") or "",
+            "capability": record.get("capability") or "",
+            "signal": record.get("trust_signal") or "",
+            "score": int(record.get("score") or 0),
+            "reason": _clean_reason(record.get("reason")) or record.get("trust_explanation") or "",
+            "evidence": evidence,
+        }
+        context_items.append(item)
+        location = ", ".join(part for part in (str(item["city"]), str(item["state"])) if part)
+        context_lines.append(
+            (
+                f"Facility: {item['facility']}"
+                f"{f' ({location})' if location else ''}; "
+                f"Capability: {str(item['capability']).upper()}; "
+                f"Signal: {item['signal']}; Score: {item['score']}/{MAX_SCORE}; "
+                f"Reason: {item['reason'] or 'No reason available'}; "
+                f"Evidence: {' | '.join(evidence) if evidence else 'No evidence snippets'}"
+            )[:900]
+        )
+    return context_items, "\n".join(context_lines)[:7000]
+
+
+def _local_chat_answer(context_items: list[dict[str, Any]]) -> str:
+    if not context_items:
+        return "I do not have matching TrustLens Health result rows to answer that from the loaded data."
+
+    best = context_items[:3]
+    lines = [
+        f"Based on the loaded TrustLens Health results, the most relevant match is {best[0]['facility']} "
+        f"for {str(best[0]['capability']).upper()}."
+    ]
+    for item in best:
+        evidence = "; ".join(item["evidence"][:2]) if item["evidence"] else item["reason"]
+        lines.append(
+            f"- {item['facility']}: {str(item['capability']).upper()} is {item['signal']} "
+            f"with score {item['score']}/{MAX_SCORE}. {evidence or 'No matched evidence text is available.'}"
+        )
+    lines.append("I only used the loaded facility result rows and evidence snippets.")
+    return "\n".join(lines)
+
+
+def _databricks_chat_answer(question: str, context_text: str) -> str | None:
+    endpoint = _chat_model_endpoint()
+    if not endpoint or not context_text:
+        return None
+    prompt = (
+        "You are TrustLens Health's dashboard assistant. Answer the user using only the provided "
+        "facility result context. Be concise, mention facility names and signals when relevant, "
+        "and say when the loaded data is insufficient.\n\n"
+        f"Context:\n{context_text}\n\nQuestion: {question}"
+    )
+    sql_text = f"SELECT ai_query({_sql_string(endpoint)}, {_sql_string(prompt)}) AS answer"
+    logger.info("chat_ai_query_start endpoint=%s context_chars=%s", endpoint, len(context_text))
+    try:
+        answer_df = _query(sql_text)
+    except Exception:
+        logger.exception("chat_ai_query_failed endpoint=%s", endpoint)
+        return None
+    if answer_df.empty or "answer" not in answer_df.columns:
+        return None
+    answer = str(answer_df.iloc[0]["answer"] or "").strip()
+    logger.info("chat_ai_query_done has_answer=%s", bool(answer))
+    return answer or None
+
+
 @app.get("/api/trust")
 def get_trust() -> list[dict[str, Any]]:
     try:
@@ -923,7 +1168,7 @@ def get_trust() -> list[dict[str, Any]]:
     except Exception as exc:
         logger.exception("api_trust_failed")
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    records = _records(_with_search_text(trust_df, evidence_df), TRUST_COLUMNS)
+    records = _records(_with_search_text(_with_reasons(trust_df, evidence_df), evidence_df), TRUST_COLUMNS)
     logger.info("api_trust_done rows=%s debug=%s", len(records), LAST_LOAD_DEBUG)
     return records
 
@@ -942,10 +1187,45 @@ def get_status() -> dict[str, Any]:
             "table-3": _source_table_name(NFHS_TABLE),
         },
         "row_limit": int(os.environ.get("TRUST_DESK_ROW_LIMIT", "500")),
+        "chat_model_endpoint_configured": bool(_chat_model_endpoint()),
+        "chat_model_endpoint": _chat_model_endpoint(),
         "show_debug_status": _env_bool("TRUST_DESK_SHOW_DEBUG_STATUS", False),
         "show_debug_on_empty": _env_bool("TRUST_DESK_SHOW_DEBUG_ON_EMPTY", False),
         "last_load": LAST_LOAD_DEBUG,
     }
+
+
+@app.post("/api/chat")
+def chat(request: ChatRequest) -> dict[str, Any]:
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Question is required.")
+    try:
+        trust_df, evidence_df = load_data()
+    except Exception as exc:
+        logger.exception("api_chat_failed_load")
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    prepared = _with_search_text(_with_reasons(trust_df, evidence_df), evidence_df)
+    context_items, context_text = _chat_context(
+        prepared,
+        evidence_df,
+        question,
+        request.selected_facility_id,
+        request.selected_capability,
+    )
+    answer = _databricks_chat_answer(question, context_text)
+    source = "databricks_ai" if answer else "result_summary"
+    if not answer:
+        answer = _local_chat_answer(context_items)
+    logger.info(
+        "api_chat_done source=%s context_items=%s selected_facility=%s selected_capability=%s",
+        source,
+        len(context_items),
+        request.selected_facility_id,
+        request.selected_capability,
+    )
+    return {"answer": answer, "source": source, "context_count": len(context_items)}
 
 
 @app.get("/api/evidence")

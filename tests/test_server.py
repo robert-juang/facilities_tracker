@@ -101,6 +101,93 @@ def test_evidence_api_filters_by_facility_and_capability(monkeypatch):
     assert [row["capability"] for row in response.json()] == ["icu"]
 
 
+def test_chat_api_answers_from_loaded_results(monkeypatch):
+    trust_df = pd.DataFrame(
+        [
+            {
+                "unique_id": "facility-1",
+                "name": "City Hospital",
+                "address_city": "Bengaluru",
+                "address_stateOrRegion": "Karnataka",
+                "capability": "icu",
+                "trust_signal": "strong evidence",
+                "score": 6,
+                "evidence_count": 1,
+                "trust_explanation": "Found strong ICU evidence.",
+            }
+        ]
+    )
+    evidence_df = pd.DataFrame(
+        [
+            {
+                "unique_id": "facility-1",
+                "capability": "icu",
+                "source_field": "equipment",
+                "matched_text": "Ventilator support and intensive care monitors",
+                "match_strength": "strong",
+                "evidence_reason": "critical care equipment",
+                "score": 3,
+            }
+        ]
+    )
+    monkeypatch.delenv("TRUST_DESK_CHAT_MODEL_ENDPOINT", raising=False)
+    monkeypatch.setattr(server, "load_data", lambda: (trust_df, evidence_df))
+
+    response = TestClient(server.app).post(
+        "/api/chat",
+        json={"question": "Why is City Hospital good for ICU?", "selected_facility_id": "facility-1", "selected_capability": "icu"},
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["source"] == "result_summary"
+    assert "City Hospital" in body["answer"]
+    assert "Ventilator support" in body["answer"]
+
+
+def test_chat_api_uses_configured_databricks_model(monkeypatch):
+    calls: list[str] = []
+    trust_df = pd.DataFrame(
+        [
+            {
+                "unique_id": "facility-1",
+                "name": "City Hospital",
+                "capability": "icu",
+                "trust_signal": "strong evidence",
+                "score": 6,
+                "evidence_count": 1,
+            }
+        ]
+    )
+    evidence_df = pd.DataFrame(
+        [
+            {
+                "unique_id": "facility-1",
+                "capability": "icu",
+                "source_field": "equipment",
+                "matched_text": "Ventilator support",
+                "match_strength": "strong",
+                "score": 3,
+            }
+        ]
+    )
+
+    def fake_query(sql_text: str) -> pd.DataFrame:
+        calls.append(sql_text)
+        return pd.DataFrame([{"answer": "City Hospital has strong ICU evidence from ventilator support."}])
+
+    monkeypatch.setenv("TRUST_DESK_CHAT_MODEL_ENDPOINT", "databricks-meta-llama-3-3-70b-instruct")
+    monkeypatch.setattr(server, "load_data", lambda: (trust_df, evidence_df))
+    monkeypatch.setattr(server, "_query", fake_query)
+
+    response = TestClient(server.app).post("/api/chat", json={"question": "Explain the ICU result."})
+
+    assert response.status_code == 200
+    assert response.json()["source"] == "databricks_ai"
+    assert "ai_query" in calls[0]
+    assert "databricks-meta-llama-3-3-70b-instruct" in calls[0]
+
+
 def test_trust_api_includes_evidence_search_text(monkeypatch):
     trust_df = pd.DataFrame(
         [
@@ -131,6 +218,63 @@ def test_trust_api_includes_evidence_search_text(monkeypatch):
 
     assert response.status_code == 200
     assert "equipment Ventilator support" in response.json()[0]["search_text"]
+
+
+def test_trust_api_reason_lists_contributing_evidence_columns(monkeypatch):
+    trust_df = pd.DataFrame(
+        [
+            {
+                "unique_id": "facility-1",
+                "name": "City Hospital",
+                "capability": "icu",
+                "trust_signal": "partial evidence",
+                "score": 3,
+            }
+        ]
+    )
+    evidence_df = pd.DataFrame(
+        [
+            {
+                "unique_id": "facility-1",
+                "capability": "icu",
+                "source_field": "equipment",
+                "matched_text": "Ventilator support",
+                "evidence_reason": "critical care equipment or specialty",
+                "match_strength": "strong",
+                "score": 3,
+            }
+        ]
+    )
+    monkeypatch.setattr(server, "load_data", lambda: (trust_df, evidence_df))
+
+    response = TestClient(server.app).get("/api/trust")
+
+    assert response.status_code == 200
+    assert response.json()[0]["reason"] == "equipment"
+
+
+def test_trust_api_reason_lists_checked_columns_when_no_evidence_exists(monkeypatch):
+    trust_df = pd.DataFrame(
+        [
+            {
+                "unique_id": "facility-1",
+                "name": "City Hospital",
+                "capability": "oncology",
+                "trust_signal": "no claim",
+                "score": 0,
+                "reason": None,
+            }
+        ]
+    )
+    monkeypatch.setattr(server, "load_data", lambda: (trust_df, pd.DataFrame(columns=server.EVIDENCE_COLUMNS)))
+
+    response = TestClient(server.app).get("/api/trust")
+
+    assert response.status_code == 200
+    row = response.json()[0]
+    assert "capability" in row["reason"]
+    assert "specialties" in row["reason"]
+    assert "equipment" in row["reason"]
 
 
 def test_sql_query_path_is_used_when_configured(monkeypatch):

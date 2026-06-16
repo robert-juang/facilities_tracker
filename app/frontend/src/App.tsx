@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 const MAX_SCORE = 6;
 const GOOD_SCORE_THRESHOLD = 5;
@@ -23,6 +23,15 @@ const SIGNAL_LABEL: Record<string, string> = {
   "partial evidence": "Partial",
   "weak evidence": "Weak"
 };
+const EVIDENCE_HIGHLIGHT_TERMS: Record<string, string[]> = {
+  icu: ["icu", "intensive care", "critical care", "ventilator", "ventilation", "life support"],
+  maternity: ["maternity", "maternal", "obstetric", "obstetrics", "labor", "delivery", "birthing"],
+  emergency: ["emergency", "urgent", "casualty", "accident", "24/7", "24 hour"],
+  oncology: ["oncology", "cancer", "chemotherapy", "radiation", "radiotherapy"],
+  trauma: ["trauma", "accident", "emergency", "critical care"],
+  nicu: ["nicu", "neonatal", "newborn", "incubator", "premature"]
+};
+const EVIDENCE_STOP_WORDS = new Set(["and", "for", "from", "into", "match", "matched", "reason", "source", "strong", "weak", "partial", "field", "term"]);
 
 type Theme = "dark" | "light";
 
@@ -44,6 +53,7 @@ type TrustRow = {
   strong_evidence_count: number | null;
   weak_evidence_count: number | null;
   suspicious_evidence_count: number | null;
+  reason: string | null;
   trust_explanation: string | null;
   search_text: string | null;
 };
@@ -54,6 +64,17 @@ type EvidenceRow = {
   match_strength: string | null;
   evidence_reason: string | null;
   score: number;
+};
+
+type ChatMessage = {
+  role: "assistant" | "user";
+  content: string;
+};
+
+type ChatResponse = {
+  answer: string;
+  source: string;
+  context_count: number;
 };
 
 type ApiStatus = {
@@ -126,8 +147,98 @@ function signalLabel(signal: string): string {
   return SIGNAL_LABEL[signal] || "Weak";
 }
 
+function formatReasonColumn(column: string): string {
+  return column
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function reasonColumnClass(column: string): string {
+  const normalized = column.replace(/[^a-z0-9]+/gi, "").toLowerCase();
+  if (normalized.includes("capability")) return "capability";
+  if (normalized.includes("special")) return "specialties";
+  if (normalized.includes("equipment")) return "equipment";
+  if (normalized.includes("procedure")) return "procedure";
+  if (normalized.includes("description")) return "description";
+  if (normalized.includes("facilitytype") || normalized.includes("organization")) return "facility";
+  if (normalized.includes("website") || normalized.includes("sourceurl")) return "source";
+  if (normalized.includes("name")) return "name";
+  return "default";
+}
+
+function ReasonChips({ row }: { row: TrustRow }) {
+  const columns = String(row.reason || "")
+    .split(",")
+    .map((column) => column.trim())
+    .filter(Boolean);
+
+  if (!columns.length) return <span className="reason-empty">No contributing columns</span>;
+
+  return (
+    <span className="reason-chips" aria-label={`Contributing columns: ${columns.join(", ")}`}>
+      {columns.map((column) => (
+        <span className={`reason-chip reason-chip-${reasonColumnClass(column)}`} key={column} title={column}>
+          {formatReasonColumn(column)}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 function titleCase(value: string): string {
   return value.replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function evidenceKey(row: EvidenceRow, index: number): string {
+  return `${row.source_field || "unknown"}-${row.match_strength || "match"}-${row.evidence_reason || "reason"}-${index}`;
+}
+
+function evidenceHighlightTerms(row: EvidenceRow, capability: string): string[] {
+  const reasonTerms = (row.evidence_reason || "")
+    .toLowerCase()
+    .split(/[^a-z0-9/]+/)
+    .filter((term) => term.length >= 3 && !EVIDENCE_STOP_WORDS.has(term));
+  return Array.from(new Set([...(EVIDENCE_HIGHLIGHT_TERMS[capability] || [capability]), ...reasonTerms])).sort((left, right) => right.length - left.length);
+}
+
+function highlightedEvidenceText(text: string | null, row: EvidenceRow, capability: string): ReactNode {
+  if (!text) return "No matched text available.";
+  const lowerText = text.toLowerCase();
+  const ranges: Array<[number, number]> = [];
+
+  for (const term of evidenceHighlightTerms(row, capability)) {
+    const lowerTerm = term.toLowerCase();
+    let start = lowerText.indexOf(lowerTerm);
+    while (start !== -1) {
+      ranges.push([start, start + lowerTerm.length]);
+      start = lowerText.indexOf(lowerTerm, start + lowerTerm.length);
+    }
+  }
+
+  if (!ranges.length) return text;
+
+  const merged = ranges
+    .sort((left, right) => left[0] - right[0] || right[1] - left[1])
+    .reduce<Array<[number, number]>>((items, range) => {
+      const previous = items[items.length - 1];
+      if (previous && range[0] <= previous[1]) {
+        previous[1] = Math.max(previous[1], range[1]);
+      } else {
+        items.push([...range]);
+      }
+      return items;
+    }, []);
+
+  const nodes: ReactNode[] = [];
+  let cursor = 0;
+  merged.forEach(([start, end], index) => {
+    if (cursor < start) nodes.push(text.slice(cursor, start));
+    nodes.push(<mark key={`${start}-${end}-${index}`}>{text.slice(start, end)}</mark>);
+    cursor = end;
+  });
+  if (cursor < text.length) nodes.push(text.slice(cursor));
+  return nodes;
 }
 
 function rowRisk(row: TrustRow): number {
@@ -285,6 +396,22 @@ function LoadingWorkspace() {
   );
 }
 
+function EvidenceLoadingState() {
+  return (
+    <div className="evidence-loading" role="status" aria-live="polite">
+      <span className="evidence-loading-icon" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+          <path d="M5 4.5h14v15H5z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+          <path d="M8 8h8M8 11.5h5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          <path className="loading-icon-spin" d="M17.8 14.4v2.4h2.4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          <path className="loading-icon-spin" d="M20.3 16.8a3.3 3.3 0 1 1-.9-2.3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      </span>
+      <span>Loading evidence</span>
+    </div>
+  );
+}
+
 function CapabilitySignalBadge({ row }: { row: TrustRow }) {
   const signal = displayTrustSignal(row);
   return <span className={`signal ${signalClass(signal)}`}>{row.capability.toUpperCase()}</span>;
@@ -292,6 +419,52 @@ function CapabilitySignalBadge({ row }: { row: TrustRow }) {
 
 function EvidenceStrengthBadge({ strength }: { strength: string | null }) {
   return <SignalBadge signal={strength === "strong" ? "strong evidence" : "weak evidence"} />;
+}
+
+function EvidenceDropdowns({ capability, rows }: { capability: string; rows: EvidenceRow[] }) {
+  return (
+    <div className="evidence-dropdowns">
+      {rows.map((row, index) => (
+        <details className="evidence-dropdown" key={evidenceKey(row, index)} open={index === 0}>
+          <summary>
+            <span className="evidence-caret" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                <path d="m8 10 4 4 4-4" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </span>
+            <span className="evidence-summary-main">
+              <strong>{row.source_field || "Unknown source"}</strong>
+              <span>{row.evidence_reason || "Evidence used for this signal."}</span>
+            </span>
+            <span className="evidence-summary-meta">
+              <EvidenceStrengthBadge strength={row.match_strength} />
+              <span className="evidence-score">{cappedScore(row.score)} / 6</span>
+            </span>
+          </summary>
+          <div className="evidence-dropdown-body">
+            <div className="evidence-facts" aria-label="Evidence attributes">
+              <div>
+                <span>Match strength</span>
+                <EvidenceStrengthBadge strength={row.match_strength} />
+              </div>
+              <div>
+                <span>Score</span>
+                <strong>{cappedScore(row.score)} / 6</strong>
+              </div>
+              <div>
+                <span>Evidence</span>
+                <strong>{row.source_field || "Unknown"}</strong>
+              </div>
+            </div>
+            <div className="evidence-text">
+              <span>Matched text</span>
+              <p>{highlightedEvidenceText(row.matched_text, row, capability)}</p>
+            </div>
+          </div>
+        </details>
+      ))}
+    </div>
+  );
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -346,11 +519,21 @@ function App() {
   const [capabilityFilters, setCapabilityFilters] = useState<string[]>([]);
   const [selectedFacilityId, setSelectedFacilityId] = useState<string | null>(null);
   const [selectedCapability, setSelectedCapability] = useState("icu");
+  const [expandedCapability, setExpandedCapability] = useState<string | null>(null);
   const [evidence, setEvidence] = useState<EvidenceRow[]>([]);
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const [toast, setToast] = useState(false);
   const [toastMessage, setToastMessage] = useState("");
   const [debugStatus, setDebugStatus] = useState<ApiStatus | null>(null);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatInput, setChatInput] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
+    {
+      role: "assistant",
+      content: "Ask me about the loaded hospital results, evidence, signals, scores, or capabilities."
+    }
+  ]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -509,8 +692,19 @@ function App() {
   }, [selectedCapability, selectedRows]);
 
   useEffect(() => {
+    setExpandedCapability(null);
+  }, [selectedFacilityId]);
+
+  useEffect(() => {
+    if (expandedCapability && !selectedRows.some((row) => row.capability === expandedCapability)) {
+      setExpandedCapability(null);
+    }
+  }, [expandedCapability, selectedRows]);
+
+  useEffect(() => {
     if (!selectedFacilityId || !selectedCapability) {
       setEvidence([]);
+      setEvidenceLoading(false);
       return;
     }
     const controller = new AbortController();
@@ -547,6 +741,7 @@ function App() {
     setStateFilter("all");
     setCapabilityFilters([]);
     setSelectedCapability("icu");
+    setExpandedCapability(null);
     setToastMessage("Filters reset");
     setToast(true);
     window.setTimeout(() => setToast(false), 1500);
@@ -556,6 +751,48 @@ function App() {
     setCapabilityFilters((current) =>
       current.includes(capability) ? current.filter((item) => item !== capability) : [...current, capability]
     );
+  }
+
+  function toggleCapabilityEvidence(capability: string) {
+    const willExpand = expandedCapability !== capability;
+    setSelectedCapability(capability);
+    setExpandedCapability(willExpand ? capability : null);
+    if (willExpand && selectedCapability !== capability) {
+      setEvidence([]);
+      setEvidenceLoading(true);
+    }
+  }
+
+  function submitChat(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const question = chatInput.trim();
+    if (!question || chatLoading) return;
+    setChatInput("");
+    setChatMessages((current) => [...current, { role: "user", content: question }]);
+    setChatLoading(true);
+    fetchJson<ChatResponse>("/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        question,
+        selected_facility_id: selectedFacility?.unique_id || null,
+        selected_capability: selectedCapability || null
+      })
+    })
+      .then((data) => {
+        setChatMessages((current) => [...current, { role: "assistant", content: data.answer }]);
+        if (data.source === "databricks_ai") {
+          console.info("[TrustLens Health] chat_answered_with_databricks", { contextCount: data.context_count });
+        }
+      })
+      .catch((caught: Error) => {
+        console.error("[TrustLens Health] chat_failed", caught);
+        setChatMessages((current) => [
+          ...current,
+          { role: "assistant", content: "I could not answer that right now because the result data or Databricks chat endpoint was unavailable." }
+        ]);
+      })
+      .finally(() => setChatLoading(false));
   }
 
   return (
@@ -588,18 +825,20 @@ function App() {
               </button>
             ))}
           </div>
-          <button className="icon-button" type="button" title="Reset filters" aria-label="Reset filters" onClick={resetFilters}>
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
         </div>
       </header>
 
       <section className="toolbar" aria-label="Filters">
         <div className="field">
           <label htmlFor="search">Search</label>
-          <input id="search" type="search" placeholder="Facility, city, source field" value={search} onChange={(event) => setSearch(event.target.value)} />
+          <div className="search-control">
+            <input id="search" type="search" placeholder="Facility, city, source field" value={search} onChange={(event) => setSearch(event.target.value)} />
+            <button className="icon-button" type="button" title="Reset filters" aria-label="Reset filters" onClick={resetFilters}>
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          </div>
         </div>
         <div className="field">
           <label htmlFor="stateFilter">State</label>
@@ -719,7 +958,7 @@ function App() {
                   <th style={{ width: "18%" }}>Capability</th>
                   <th style={{ width: "24%" }}>Signal</th>
                   <th style={{ width: "18%" }}>Score</th>
-                  <th>Explanation</th>
+                  <th>Reason</th>
                 </tr>
               </thead>
               <tbody>
@@ -731,73 +970,120 @@ function App() {
                 {selectedRows.map((row) => {
                   const score = cappedScore(row.score);
                   const signal = displayTrustSignal(row);
+                  const expanded = expandedCapability === row.capability;
                   return (
-                    <tr
-                      className={row.capability === selectedCapability ? "selected-row" : ""}
-                      key={`${row.unique_id}-${row.capability}`}
-                      onClick={() => setSelectedCapability(row.capability)}
-                    >
-                      <td>
-                        <button className="link-button" type="button" onClick={() => setSelectedCapability(row.capability)}>
-                          {row.capability.toUpperCase()}
-                        </button>
-                      </td>
-                      <td>
-                        <SignalBadge signal={signal} />
-                      </td>
-                      <td>
-                        <strong>{score} / 6</strong>
-                        <div className={`score-bar score-bar-${signalClass(signal)}`} aria-hidden="true">
-                          <span style={{ width: `${(score / MAX_SCORE) * 100}%` }} />
-                        </div>
-                      </td>
-                      <td>{row.trust_explanation || "No explanation available."}</td>
-                    </tr>
+                    <Fragment key={`${row.unique_id}-${row.capability}`}>
+                      <tr
+                        className={`matrix-row ${row.capability === selectedCapability ? "selected-row" : ""} ${expanded ? "expanded-row" : ""}`}
+                        onClick={() => toggleCapabilityEvidence(row.capability)}
+                        aria-expanded={expanded}
+                      >
+                        <td>
+                          <button
+                            className="capability-toggle"
+                            type="button"
+                            aria-expanded={expanded}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              toggleCapabilityEvidence(row.capability);
+                            }}
+                          >
+                            <span className="matrix-caret" aria-hidden="true">
+                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none">
+                                <path d="m8 10 4 4 4-4" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                              </svg>
+                            </span>
+                            {row.capability.toUpperCase()}
+                          </button>
+                        </td>
+                        <td>
+                          <SignalBadge signal={signal} />
+                        </td>
+                        <td>
+                          <strong>{score} / 6</strong>
+                          <div className={`score-bar score-bar-${signalClass(signal)}`} aria-hidden="true">
+                            <span style={{ width: `${(score / MAX_SCORE) * 100}%` }} />
+                          </div>
+                        </td>
+                        <td>
+                          <ReasonChips row={row} />
+                        </td>
+                      </tr>
+                      {expanded && (
+                        <tr className="matrix-evidence-row" key={`${row.unique_id}-${row.capability}-evidence`}>
+                          <td colSpan={4}>
+                            <div className="matrix-evidence-panel">
+                              {evidenceLoading && <EvidenceLoadingState />}
+                              {!evidenceLoading && evidence.length === 0 && <div className="evidence-empty">No matched internal evidence for this facility and capability.</div>}
+                              {!evidenceLoading && evidence.length > 0 && <EvidenceDropdowns capability={row.capability} rows={evidence} />}
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </Fragment>
                   );
                 })}
               </tbody>
             </table>
           </div>
-
-          <section className="evidence" aria-label="Selected capability evidence">
-            <div className="section-head">
-              <div className="eyebrow">Evidence detail</div>
-              <div className="muted">{selectedFacility ? `${selectedFacility.name} | ${selectedCapability.toUpperCase()}` : "Select a capability row in the matrix"}</div>
-            </div>
-            {evidenceLoading && <div className="evidence-empty">Loading evidence.</div>}
-            {!evidenceLoading && evidence.length === 0 && <div className="evidence-empty">No matched internal evidence for this facility and capability.</div>}
-            {!evidenceLoading && evidence.length > 0 && (
-              <table>
-                <thead>
-                  <tr>
-                    <th style={{ width: "16%" }}>Source field</th>
-                    <th style={{ width: "18%" }}>Match strength</th>
-                    <th style={{ width: "12%" }}>Score</th>
-                    <th style={{ width: "24%" }}>Reason</th>
-                    <th>Matched text</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {evidence.map((row, index) => (
-                    <tr key={`${row.source_field}-${index}`}>
-                      <td>{row.source_field || "Unknown"}</td>
-                      <td>
-                        <EvidenceStrengthBadge strength={row.match_strength} />
-                      </td>
-                      <td>{cappedScore(row.score)} / 6</td>
-                      <td>{row.evidence_reason || "No reason provided."}</td>
-                      <td>{row.matched_text || ""}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </section>
         </section>
       </main>
       )}
       <div className={`toast ${toast ? "show" : ""}`} role="status" aria-live="polite">
         {toastMessage}
+      </div>
+      <div className={`chat-widget ${chatOpen ? "open" : ""}`}>
+        {chatOpen && (
+          <section className="chat-panel" aria-label="TrustLens Health chatbot">
+            <div className="chat-head">
+              <div>
+                <strong>TrustLens Assistant</strong>
+                <span>Answers from loaded Databricks results</span>
+              </div>
+              <button className="icon-button" type="button" aria-label="Close chat" title="Close chat" onClick={() => setChatOpen(false)}>
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
+            <div className="chat-messages" aria-live="polite">
+              {chatMessages.map((message, index) => (
+                <div className={`chat-message ${message.role}`} key={`${message.role}-${index}`}>
+                  {message.content}
+                </div>
+              ))}
+              {chatLoading && (
+                <div className="chat-message assistant loading">
+                  <Spinner label="Loading chat answer" />
+                  Checking results.
+                </div>
+              )}
+            </div>
+            <form className="chat-form" onSubmit={submitChat}>
+              <input
+                aria-label="Ask about the results"
+                placeholder="Ask about a hospital, signal, or capability"
+                value={chatInput}
+                onChange={(event) => setChatInput(event.target.value)}
+              />
+              <button className="primary-button" type="submit" disabled={chatLoading || !chatInput.trim()}>
+                Ask
+              </button>
+            </form>
+          </section>
+        )}
+        <button
+          className="chat-launcher"
+          type="button"
+          aria-label={chatOpen ? "Close chatbot" : "Open chatbot"}
+          aria-expanded={chatOpen}
+          onClick={() => setChatOpen((current) => !current)}
+        >
+          <svg width="23" height="23" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <path d="M4 5.5A3.5 3.5 0 0 1 7.5 2h9A3.5 3.5 0 0 1 20 5.5v7A3.5 3.5 0 0 1 16.5 16H12l-4.7 4.1A.8.8 0 0 1 6 19.5V16A3.5 3.5 0 0 1 4 12.8z" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" />
+            <path d="M8 8h8M8 11h5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+          </svg>
+        </button>
       </div>
     </div>
   );
