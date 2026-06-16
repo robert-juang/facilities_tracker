@@ -322,6 +322,62 @@ option {
   overflow: hidden;
 }
 
+.loading-workspace {
+  grid-template-columns: 1fr;
+  place-items: center;
+  padding: 24px;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--panel-2) 72%, transparent), transparent 42%),
+    var(--bg);
+}
+
+.loading-panel {
+  width: min(420px, 100%);
+  min-height: 156px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 16px;
+  padding: 22px;
+}
+
+.loading-panel strong {
+  display: block;
+  font-size: 18px;
+  line-height: 1.25;
+}
+
+.loading-panel span {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.35;
+}
+
+.loading-icon {
+  width: 58px;
+  height: 58px;
+  border-radius: 8px;
+  color: #ffffff;
+  background: linear-gradient(135deg, #255c99, #14845f);
+  display: grid;
+  place-items: center;
+}
+
+.loading-icon svg {
+  overflow: visible;
+}
+
+.loading-icon-spin {
+  transform-origin: 18px 17.7px;
+  animation: spin 900ms linear infinite;
+}
+
 .rail,
 .detail {
   min-width: 0;
@@ -491,11 +547,6 @@ option {
   background: currentColor;
 }
 
-.signal.good {
-  color: var(--strong);
-  background: var(--strong-bg);
-}
-
 .signal.strong {
   color: var(--strong);
   background: var(--strong-bg);
@@ -643,10 +694,6 @@ tr.selected-row td {
   background: var(--accent);
 }
 
-.score-bar-good span {
-  background: var(--strong);
-}
-
 .score-bar-strong span {
   background: var(--strong);
 }
@@ -691,7 +738,8 @@ tr.selected-row td {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .spinner {
+  .spinner,
+  .loading-icon-spin {
     animation: none;
   }
 }
@@ -719,6 +767,10 @@ tr.selected-row td {
   .workspace {
     grid-template-columns: 1fr;
     overflow: visible;
+  }
+
+  .loading-workspace {
+    min-height: 360px;
   }
 
   .rail {
@@ -777,5 +829,10 @@ tr.selected-row td {
 
   .facility-title h2 {
     font-size: 22px;
+  }
+
+  .loading-panel {
+    grid-template-columns: 1fr;
+    justify-items: start;
   }
 }

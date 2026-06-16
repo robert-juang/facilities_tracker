@@ -7,6 +7,7 @@ from typing import Any
 
 CAPABILITIES = ("icu", "maternity", "emergency", "oncology", "trauma", "nicu")
 MAX_SCORE = 6
+MAX_FACILITY_NAME_LENGTH = 60
 
 TRUST_STRONG = "strong evidence"
 TRUST_PARTIAL = "partial evidence"
@@ -70,6 +71,16 @@ def normalize_text(value: Any) -> str:
     text = re.sub(r"[_\-/]+", " ", text)
     text = re.sub(r"\s+", " ", text)
     return text.lower().strip()
+
+
+def normalize_facility_name(value: Any) -> str:
+    if value is None:
+        return ""
+    return re.sub(r"\s+", " ", str(value)).strip()
+
+
+def is_valid_facility_name(value: Any) -> bool:
+    return len(normalize_facility_name(value)) <= MAX_FACILITY_NAME_LENGTH
 
 
 def field_confidence(field_name: str) -> str:

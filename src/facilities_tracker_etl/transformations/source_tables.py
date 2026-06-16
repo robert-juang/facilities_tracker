@@ -10,7 +10,11 @@ from facilities_tracker.catalog import (
     PINCODE_DIRECTORY_TABLE,
     source_table_name,
 )
-from facilities_tracker.trust_tables import build_facility_capability_evidence, build_facility_capability_trust
+from facilities_tracker.trust_tables import (
+    build_facility_capability_evidence,
+    build_facility_capability_trust,
+    filter_valid_facility_names,
+)
 
 
 def _spark() -> SparkSession:
@@ -26,7 +30,7 @@ def _normalized_text(column_name: str):
 
 @dp.table(name="facilities")
 def facilities():
-    return _spark().read.table(source_table_name(FACILITIES_TABLE))
+    return filter_valid_facility_names(_spark().read.table(source_table_name(FACILITIES_TABLE)))
 
 
 @dp.table(name="india_post_pincode_directory")

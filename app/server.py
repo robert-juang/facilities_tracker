@@ -21,7 +21,14 @@ if SRC_PATH.exists():
 
 from facilities_tracker.capabilities import CAPABILITIES as TRACKED_CAPABILITIES  # noqa: E402
 from facilities_tracker.capabilities import EVIDENCE_FIELDS  # noqa: E402
-from facilities_tracker.capabilities import MAX_SCORE, capped_score, find_evidence, trust_signal  # noqa: E402
+from facilities_tracker.capabilities import (  # noqa: E402
+    MAX_FACILITY_NAME_LENGTH,
+    MAX_SCORE,
+    capped_score,
+    find_evidence,
+    is_valid_facility_name,
+    trust_signal,
+)
 
 
 logging.basicConfig(level=os.environ.get("TRUST_DESK_LOG_LEVEL", "INFO").upper())
@@ -363,6 +370,19 @@ def _local_export_path() -> Path:
     return PROJECT_ROOT / "local_exports" / "facilities.csv"
 
 
+def _filter_valid_facility_names(facilities: pd.DataFrame) -> pd.DataFrame:
+    name_column = _column_by_name(facilities, ("name", "facility_name", "facilityName"))
+    if facilities.empty or not name_column:
+        return facilities
+
+    before = len(facilities)
+    filtered = facilities.loc[facilities[name_column].map(is_valid_facility_name)].reset_index(drop=True)
+    dropped = before - len(filtered)
+    if dropped:
+        logger.info("facility_name_rows_filtered max_length=%s dropped=%s", MAX_FACILITY_NAME_LENGTH, dropped)
+    return filtered
+
+
 def _local_fallback() -> tuple[pd.DataFrame, pd.DataFrame]:
     export_path = _local_export_path()
     if not export_path.exists():
@@ -377,7 +397,7 @@ def _local_fallback() -> tuple[pd.DataFrame, pd.DataFrame]:
         return pd.DataFrame(columns=TRUST_COLUMNS), pd.DataFrame(columns=EVIDENCE_COLUMNS)
 
     logger.info("local_fallback_start path=%s", export_path)
-    facilities = pd.read_csv(export_path, low_memory=False).head(500)
+    facilities = _filter_valid_facility_names(pd.read_csv(export_path, low_memory=False).head(500))
     evidence_rows: list[dict[str, Any]] = []
     trust_rows: list[dict[str, Any]] = []
 
@@ -631,6 +651,7 @@ def _deduplicate_output_rows(trust_df: pd.DataFrame, evidence_df: pd.DataFrame) 
 
 
 def _build_trust_from_facilities(facilities: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    facilities = _filter_valid_facility_names(facilities)
     if facilities.empty:
         return pd.DataFrame(columns=TRUST_COLUMNS), pd.DataFrame(columns=EVIDENCE_COLUMNS)
 
@@ -701,7 +722,9 @@ def _load_unity_catalog_sources() -> tuple[pd.DataFrame, pd.DataFrame]:
     logger.info("uc_load_start row_limit=%s lookup_row_limit=%s tables=%s", row_limit, lookup_row_limit, table_names)
     started = time.perf_counter()
     try:
-        facilities = _load_projected_table(table_names["facilities"], FACILITY_SOURCE_COLUMNS, limit=row_limit)
+        facilities = _filter_valid_facility_names(
+            _load_projected_table(table_names["facilities"], FACILITY_SOURCE_COLUMNS, limit=row_limit)
+        )
         pincode = _load_projected_table(table_names["pincode"], PINCODE_SOURCE_COLUMNS, limit=lookup_row_limit)
         nfhs = _load_projected_table(table_names["nfhs"], NFHS_SOURCE_COLUMNS, limit=lookup_row_limit)
     except Exception as exc:
@@ -847,7 +870,8 @@ def get_status() -> dict[str, Any]:
             "table-3": _source_table_name(NFHS_TABLE),
         },
         "row_limit": int(os.environ.get("TRUST_DESK_ROW_LIMIT", "500")),
-        "show_debug_on_empty": _env_bool("TRUST_DESK_SHOW_DEBUG_ON_EMPTY", True),
+        "show_debug_status": _env_bool("TRUST_DESK_SHOW_DEBUG_STATUS", False),
+        "show_debug_on_empty": _env_bool("TRUST_DESK_SHOW_DEBUG_ON_EMPTY", False),
         "last_load": LAST_LOAD_DEBUG,
     }
 

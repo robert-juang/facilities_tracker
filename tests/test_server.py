@@ -264,6 +264,37 @@ def test_unity_catalog_lookup_joins_do_not_duplicate_capability_rows(monkeypatch
     assert len(evidence_df.drop_duplicates()) == len(evidence_df)
 
 
+def test_build_trust_filters_facility_names_longer_than_60_characters():
+    malformed_ajanta_name = (
+        "and accountability in equal measures and is providing assisted reproduction techniques of International "
+        "standards within the reach of every individual. Dr. Anil Khanna has also established Ajanta Hospital"
+    )
+    trust_df, evidence_df = server._build_trust_from_facilities(
+        pd.DataFrame(
+            [
+                {
+                    "unique_id": "facility-1",
+                    "name": "City Hospital",
+                    "equipment": "Ventilator support",
+                },
+                {
+                    "unique_id": "facility-2",
+                    "name": "A" * 61,
+                    "equipment": "Ventilator support",
+                },
+                {
+                    "unique_id": "facility-3",
+                    "name": malformed_ajanta_name,
+                    "equipment": "Ventilator support",
+                },
+            ]
+        )
+    )
+
+    assert set(trust_df["unique_id"]) == {"facility-1"}
+    assert set(evidence_df["unique_id"]) == {"facility-1"}
+
+
 def test_sql_query_path_does_not_require_pat_when_sdk_auth_is_available(monkeypatch):
     calls: list[str] = []
 
@@ -289,6 +320,7 @@ def test_status_api_reports_sql_configuration_without_secrets(monkeypatch):
     monkeypatch.setenv("DATABRICKS_HOST", "https://example.cloud.databricks.com")
     monkeypatch.setenv("DATABRICKS_HTTP_PATH", "/sql/1.0/warehouses/abc")
     monkeypatch.setenv("DATABRICKS_TOKEN", "secret-token")
+    monkeypatch.setenv("TRUST_DESK_SHOW_DEBUG_STATUS", "false")
     monkeypatch.setenv("TRUST_DESK_SHOW_DEBUG_ON_EMPTY", "false")
 
     response = TestClient(server.app).get("/api/status")
@@ -297,6 +329,7 @@ def test_status_api_reports_sql_configuration_without_secrets(monkeypatch):
     body = response.json()
     assert body["sql_configured"] is True
     assert body["using_token_auth"] is True
+    assert body["show_debug_status"] is False
     assert body["show_debug_on_empty"] is False
     assert body["tables"]["table"].endswith(".`facilities`")
     assert "secret-token" not in str(body)

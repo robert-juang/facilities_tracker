@@ -4,17 +4,17 @@ const MAX_SCORE = 6;
 const GOOD_SCORE_THRESHOLD = 5;
 const CAPABILITIES = ["icu", "maternity", "emergency", "oncology", "trauma", "nicu"];
 const SIGNAL_ORDER: Record<string, number> = {
-  "weak evidence": 0,
+  "strong evidence": 0,
   "partial evidence": 1,
-  "strong evidence": 2,
-  "good evidence": 2,
+  "weak evidence": 2,
+  "no evidence": 3,
   "no claim": 3
 };
 const SIGNAL_CLASS: Record<string, string> = {
-  "good evidence": "good",
   "strong evidence": "strong",
   "partial evidence": "partial",
   "weak evidence": "weak",
+  "no evidence": "none",
   "no claim": "none"
 };
 
@@ -55,6 +55,7 @@ type ApiStatus = {
   using_sdk_auth?: boolean;
   tables?: Record<string, string>;
   row_limit?: number;
+  show_debug_status?: boolean;
   show_debug_on_empty?: boolean;
   last_load?: Record<string, unknown>;
   [key: string]: unknown;
@@ -83,7 +84,8 @@ function signalClass(signal: string): string {
 }
 
 function displayTrustSignal(row: TrustRow): string {
-  return cappedScore(row.score) >= GOOD_SCORE_THRESHOLD ? "good evidence" : row.trust_signal;
+  if (cappedScore(row.score) >= GOOD_SCORE_THRESHOLD) return "strong evidence";
+  return row.trust_signal === "no claim" ? "no evidence" : row.trust_signal;
 }
 
 function titleCase(value: string): string {
@@ -92,6 +94,14 @@ function titleCase(value: string): string {
 
 function rowRisk(row: TrustRow): number {
   return SIGNAL_ORDER[displayTrustSignal(row)] ?? 4;
+}
+
+function compareTrustRows(left: TrustRow, right: TrustRow): number {
+  const signalDiff = rowRisk(left) - rowRisk(right);
+  if (signalDiff !== 0) return signalDiff;
+  const scoreDiff = cappedScore(right.score) - cappedScore(left.score);
+  if (scoreDiff !== 0) return scoreDiff;
+  return CAPABILITIES.indexOf(left.capability) - CAPABILITIES.indexOf(right.capability);
 }
 
 function rowKey(row: TrustRow): string {
@@ -134,11 +144,32 @@ function ThemeIcon({ theme }: { theme: Theme }) {
 }
 
 function SignalBadge({ signal }: { signal: string }) {
-  return <span className={`signal ${signalClass(signal)}`}>{titleCase(signal || "no claim")}</span>;
+  return <span className={`signal ${signalClass(signal)}`}>{titleCase(signal || "no evidence")}</span>;
 }
 
 function Spinner({ label = "Loading" }: { label?: string }) {
   return <span className="spinner" role="status" aria-label={label} />;
+}
+
+function LoadingWorkspace() {
+  return (
+    <main className="workspace loading-workspace" aria-busy="true" aria-live="polite">
+      <div className="loading-panel" role="status">
+        <div className="loading-icon" aria-hidden="true">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none">
+            <path d="M4 7c0-2 3.6-3.5 8-3.5S20 5 20 7s-3.6 3.5-8 3.5S4 9 4 7z" stroke="currentColor" strokeWidth="1.8" />
+            <path d="M4 7v5c0 2 3.6 3.5 8 3.5 1.2 0 2.4-.1 3.4-.4M4 12v5c0 2 3.6 3.5 8 3.5.8 0 1.6-.1 2.3-.2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            <path className="loading-icon-spin" d="M18 14.5v3.2h3.2" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            <path className="loading-icon-spin" d="M21 17.7a4.2 4.2 0 1 1-1.2-3" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+          </svg>
+        </div>
+        <div>
+          <strong>Loading facility data</strong>
+          <span>Preparing trust rows and evidence signals.</span>
+        </div>
+      </div>
+    </main>
+  );
 }
 
 function CapabilitySignalBadge({ row }: { row: TrustRow }) {
@@ -287,7 +318,7 @@ function App() {
         .join(" ")
         .toLowerCase()
         .includes(term);
-    });
+    }).sort(compareTrustRows);
   }, [capabilityFilter, rows, search, signalFilter, stateFilter]);
 
   const facilities = useMemo<FacilitySummary[]>(() => {
@@ -325,16 +356,11 @@ function App() {
   }, [facilities, selectedFacilityId]);
 
   const selectedFacility = facilities.find((facility) => facility.unique_id === selectedFacilityId) || null;
-  const showDebugOnEmpty = debugStatus?.show_debug_on_empty !== false;
+  const showDebugStatus = debugStatus?.show_debug_status === true;
+  const showDebugOnEmpty = showDebugStatus && debugStatus?.show_debug_on_empty === true;
   const selectedRows = useMemo(() => {
     if (!selectedFacility) return [];
-    return selectedFacility.rows.slice().sort((left, right) => {
-      const scoreDiff = cappedScore(right.score) - cappedScore(left.score);
-      if (scoreDiff !== 0) return scoreDiff;
-      const riskDiff = rowRisk(left) - rowRisk(right);
-      if (riskDiff !== 0) return riskDiff;
-      return CAPABILITIES.indexOf(left.capability) - CAPABILITIES.indexOf(right.capability);
-    });
+    return selectedFacility.rows.slice().sort(compareTrustRows);
   }, [selectedFacility]);
 
   useEffect(() => {
@@ -382,9 +408,9 @@ function App() {
     const facilityIds = new Set(filteredRows.map((row) => row.unique_id || `${row.name}-${row.address_city}`));
     return {
       facilities: facilityIds.size,
-      strong: filteredRows.filter((row) => displayTrustSignal(row) === "good evidence" || displayTrustSignal(row) === "strong evidence").length,
+      strong: filteredRows.filter((row) => displayTrustSignal(row) === "strong evidence").length,
       review: filteredRows.filter((row) => displayTrustSignal(row) === "weak evidence" || displayTrustSignal(row) === "partial evidence").length,
-      none: filteredRows.filter((row) => displayTrustSignal(row) === "no claim").length
+      none: filteredRows.filter((row) => displayTrustSignal(row) === "no evidence").length
     };
   }, [filteredRows]);
 
@@ -480,15 +506,17 @@ function App() {
           <label htmlFor="signalFilter">Trust signal</label>
           <select id="signalFilter" value={signalFilter} onChange={(event) => setSignalFilter(event.target.value)}>
             <option value="all">All signals</option>
-            <option value="good evidence">Good evidence</option>
             <option value="strong evidence">Strong evidence</option>
             <option value="partial evidence">Partial evidence</option>
             <option value="weak evidence">Weak evidence</option>
-            <option value="no claim">No claim</option>
+            <option value="no evidence">No evidence</option>
           </select>
         </div>
       </section>
 
+      {loading && !error ? (
+        <LoadingWorkspace />
+      ) : (
       <main className="workspace">
         <aside className="rail" aria-label="Facility review queue">
           <div className="rail-head">
@@ -496,7 +524,7 @@ function App() {
               <div className="eyebrow">Review queue</div>
               <div className="rail-status">
                 {loading && <Spinner label="Loading review queue" />}
-                <span>{loading ? "Loading trust rows" : "Sorted by claim risk"}</span>
+                <span>{loading ? "Loading trust rows" : "Sorted by signal strength"}</span>
               </div>
             </div>
             <span className="count-pill">{formatCount(facilities.length)}</span>
@@ -511,7 +539,7 @@ function App() {
             {error && (
               <div className="empty-state">
                 Unable to load trust rows: {error}
-                <DebugPanel status={debugStatus} />
+                {showDebugStatus && <DebugPanel status={debugStatus} />}
               </div>
             )}
             {!loading && !error && facilities.length === 0 && (
@@ -521,7 +549,7 @@ function App() {
               </div>
             )}
             {facilities.map((facility) => {
-              const visibleRows = facility.rows.filter((row) => displayTrustSignal(row) !== "no claim").slice(0, 3);
+              const visibleRows = facility.rows.filter((row) => displayTrustSignal(row) !== "no evidence").slice(0, 3);
               return (
                 <button
                   className={`facility-row ${facility.unique_id === selectedFacilityId ? "active" : ""}`}
@@ -534,7 +562,7 @@ function App() {
                     {[facility.city, facility.state, facility.organization_type].filter(Boolean).join(" | ") || "Unknown location"}
                   </span>
                   <span className="mini-signals">
-                    {visibleRows.length > 0 ? visibleRows.map((row) => <CapabilitySignalBadge key={row.capability} row={row} />) : <SignalBadge signal="no claim" />}
+                    {visibleRows.length > 0 ? visibleRows.map((row) => <CapabilitySignalBadge key={row.capability} row={row} />) : <SignalBadge signal="no evidence" />}
                   </span>
                 </button>
               );
@@ -557,7 +585,7 @@ function App() {
               <strong>{formatCount(metrics.review)}</strong>
             </div>
             <div className="metric">
-              <span>No claim rows</span>
+              <span>No evidence rows</span>
               <strong>{formatCount(metrics.none)}</strong>
             </div>
           </div>
@@ -656,6 +684,7 @@ function App() {
           </section>
         </section>
       </main>
+      )}
       <div className={`toast ${toast ? "show" : ""}`} role="status" aria-live="polite">
         {signalFilter === "weak evidence" ? "Flagged review queue active" : "Filters reset"}
       </div>

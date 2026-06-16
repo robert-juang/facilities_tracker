@@ -41,5 +41,7 @@ resources:
             value: ${var.schema}
           - name: TRUST_DESK_WAREHOUSE_ID
             value: ${var.sql_warehouse_id}
+          - name: TRUST_DESK_SHOW_DEBUG_STATUS
+            value: "false"
           - name: TRUST_DESK_SHOW_DEBUG_ON_EMPTY
             value: "false"

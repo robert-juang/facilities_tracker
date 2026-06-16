@@ -6,6 +6,7 @@ from facilities_tracker.capabilities import (
     TRUST_WEAK,
     capped_score,
     find_evidence,
+    is_valid_facility_name,
     trust_signal,
 )
 
@@ -59,3 +60,9 @@ def test_score_is_capped_at_six():
     evidence = [{"score": 3}, {"score": 3}, {"score": 3}, {"score": 1}]
 
     assert capped_score(evidence) == 6
+
+
+def test_facility_name_length_validation_trims_whitespace():
+    assert is_valid_facility_name("A" * 60)
+    assert is_valid_facility_name(f"  {'A' * 60}  ")
+    assert not is_valid_facility_name("A" * 61)

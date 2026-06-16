@@ -9,6 +9,7 @@ from pyspark.sql.functions import (
     count,
     countDistinct,
     expr,
+    length,
     lit,
     lower,
     regexp_replace,
@@ -22,6 +23,7 @@ from facilities_tracker.capabilities import (
     CAPABILITIES,
     EVIDENCE_FIELDS,
     HIGH_CONFIDENCE_FIELDS,
+    MAX_FACILITY_NAME_LENGTH,
     MAX_SCORE,
     MEDIUM_CONFIDENCE_FIELDS,
     capability_rule_rows,
@@ -49,13 +51,22 @@ def _column_or_null(df: DataFrame, column_name: str):
     return lit(None).alias(column_name)
 
 
+def filter_valid_facility_names(df: DataFrame) -> DataFrame:
+    if "name" not in df.columns:
+        return df
+    normalized_name = trim(col("name").cast("string"))
+    return df.where(col("name").isNull() | (length(normalized_name) <= MAX_FACILITY_NAME_LENGTH))
+
+
 def _facility_context(df: DataFrame) -> DataFrame:
+    df = filter_valid_facility_names(df)
     return df.select(*[_column_or_null(df, column_name).alias(column_name) for column_name in FACILITY_CONTEXT_COLUMNS]).dropDuplicates(
         [FACILITY_ID_COLUMN]
     )
 
 
 def _source_text_frames(df: DataFrame) -> list[DataFrame]:
+    df = filter_valid_facility_names(df)
     context = _facility_context(df)
     frames = []
     for field_name in EVIDENCE_FIELDS:
