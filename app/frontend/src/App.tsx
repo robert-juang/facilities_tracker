@@ -1,8 +1,9 @@
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 const MAX_SCORE = 6;
 const GOOD_SCORE_THRESHOLD = 5;
 const CAPABILITIES = ["icu", "maternity", "emergency", "oncology", "trauma", "nicu"];
+const RELEVANT_FACILITY_COUNT = 3;
 const SIGNAL_ORDER: Record<string, number> = {
   "strong evidence": 0,
   "partial evidence": 1,
@@ -82,21 +83,6 @@ type FacilitySummary = {
   rows: TrustRow[];
 };
 
-type LocationRatingForm = {
-  reviewer: string;
-  rating: string;
-  confidence: string;
-  notes: string;
-};
-
-type SavedLocationRating = LocationRatingForm & {
-  facilityId: string;
-  facilityName: string;
-  submittedAt: string;
-};
-
-const RATING_STORAGE_KEY = "trustLensLocationRatings";
-
 function formatCount(value: number): string {
   return new Intl.NumberFormat().format(value);
 }
@@ -110,10 +96,6 @@ function toCoordinate(value: number | string | null | undefined, minimum: number
   const coordinate = Number(value);
   if (!Number.isFinite(coordinate) || coordinate < minimum || coordinate > maximum) return null;
   return coordinate;
-}
-
-function formatCoordinate(value: number): string {
-  return value.toFixed(5);
 }
 
 function osmEmbedUrl(latitude: number, longitude: number): string {
@@ -164,6 +146,35 @@ function strongSignalCount(rows: TrustRow[]): number {
   return rows.filter((row) => displayTrustSignal(row) === "strong evidence").length;
 }
 
+function searchMatches(row: TrustRow, term: string): boolean {
+  if (!term) return true;
+  return [
+    row.name,
+    row.address_city,
+    row.address_stateOrRegion,
+    row.organization_type,
+    row.facilityTypeId,
+    row.capability,
+    displayTrustSignal(row),
+    row.search_text
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase()
+    .includes(term);
+}
+
+function capabilityRelevanceScore(row: TrustRow): number {
+  const signal = displayTrustSignal(row);
+  if (signal === "no evidence") return 0;
+  const signalWeight = signal === "strong evidence" ? 1000 : signal === "partial evidence" ? 100 : 10;
+  return signalWeight + cappedScore(row.score) * 4 + Number(row.evidence_count || 0);
+}
+
+function facilityRelevanceScore(facility: FacilitySummary): number {
+  return facility.rows.reduce((total, row) => total + capabilityRelevanceScore(row), 0);
+}
+
 function rowKey(row: TrustRow): string {
   const facilityId = row.unique_id || `${row.name || "unknown"}-${row.address_city || ""}-${row.address_zipOrPostcode || ""}`;
   return `${facilityId}::${row.capability}`;
@@ -187,17 +198,6 @@ function dedupeTrustRows(data: TrustRow[]): TrustRow[] {
   return Array.from(byKey.values());
 }
 
-function loadSavedRatings(): Record<string, SavedLocationRating> {
-  try {
-    const raw = localStorage.getItem(RATING_STORAGE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
-    return typeof parsed === "object" && parsed !== null ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
 function ThemeIcon({ theme }: { theme: Theme }) {
   if (theme === "dark") {
     return (
@@ -214,11 +214,10 @@ function ThemeIcon({ theme }: { theme: Theme }) {
   );
 }
 
-function MapPinIcon() {
+function StarIcon() {
   return (
-    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <path d="M12 21s6-5.3 6-11a6 6 0 1 0-12 0c0 5.7 6 11 6 11z" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" />
-      <circle cx="12" cy="10" r="2.2" stroke="currentColor" strokeWidth="2" />
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path d="m12 2.8 2.8 5.7 6.3.9-4.5 4.4 1 6.2-5.6-3-5.6 3 1-6.2-4.5-4.4 6.3-.9L12 2.8z" />
     </svg>
   );
 }
@@ -234,12 +233,7 @@ function FacilityMap({ facility }: { facility: FacilitySummary | null }) {
       <div className="location-panel-head">
         <div>
           <div className="eyebrow">Location</div>
-          <strong>{facility.city || facility.state || "Facility coordinates"}</strong>
         </div>
-        <span className="location-chip">
-          <MapPinIcon />
-          {hasLocation ? `${formatCoordinate(latitude)}, ${formatCoordinate(longitude)}` : "Coordinates unavailable"}
-        </span>
       </div>
       {hasLocation ? (
         <>
@@ -349,8 +343,7 @@ function App() {
   const [error, setError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [stateFilter, setStateFilter] = useState("all");
-  const [capabilityFilter, setCapabilityFilter] = useState("all");
-  const [signalFilter, setSignalFilter] = useState("all");
+  const [capabilityFilters, setCapabilityFilters] = useState<string[]>([]);
   const [selectedFacilityId, setSelectedFacilityId] = useState<string | null>(null);
   const [selectedCapability, setSelectedCapability] = useState("icu");
   const [evidence, setEvidence] = useState<EvidenceRow[]>([]);
@@ -358,32 +351,11 @@ function App() {
   const [toast, setToast] = useState(false);
   const [toastMessage, setToastMessage] = useState("");
   const [debugStatus, setDebugStatus] = useState<ApiStatus | null>(null);
-  const [ratingOpen, setRatingOpen] = useState(false);
-  const [savedRatings, setSavedRatings] = useState<Record<string, SavedLocationRating>>(() => loadSavedRatings());
-  const [ratingForm, setRatingForm] = useState<LocationRatingForm>({
-    reviewer: "",
-    rating: "4",
-    confidence: "medium",
-    notes: ""
-  });
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem("facilityTrustDeskTheme", theme);
   }, [theme]);
-
-  useEffect(() => {
-    if (!ratingOpen) return;
-
-    function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        setRatingOpen(false);
-      }
-    }
-
-    document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [ratingOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -443,29 +415,14 @@ function App() {
     const term = search.trim().toLowerCase();
     return rows.filter((row) => {
       if (stateFilter !== "all" && row.address_stateOrRegion !== stateFilter) return false;
-      if (capabilityFilter !== "all" && row.capability !== capabilityFilter) return false;
+      if (capabilityFilters.length > 0 && !capabilityFilters.includes(row.capability)) return false;
       const signal = displayTrustSignal(row);
       if (signal === "no evidence") return false;
-      if (signalFilter !== "all" && signal !== signalFilter) return false;
-      if (!term) return true;
-      return [
-        row.name,
-        row.address_city,
-        row.address_stateOrRegion,
-        row.organization_type,
-        row.facilityTypeId,
-        row.capability,
-        signal,
-        row.search_text
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase()
-        .includes(term);
+      return searchMatches(row, term);
     }).sort(compareTrustRows);
-  }, [capabilityFilter, rows, search, signalFilter, stateFilter]);
+  }, [capabilityFilters, rows, search, stateFilter]);
 
-  const facilities = useMemo<FacilitySummary[]>(() => {
+  const baseFacilities = useMemo<FacilitySummary[]>(() => {
     const grouped = new Map<string, FacilitySummary>();
     for (const row of filteredRows) {
       const id = row.unique_id || `${row.name}-${row.address_city}`;
@@ -504,6 +461,28 @@ function App() {
     });
   }, [filteredRows]);
 
+  const relevantFacilityIds = useMemo(
+    () =>
+      new Set(
+        baseFacilities
+          .map((facility) => ({ facility, score: facilityRelevanceScore(facility) }))
+          .filter(({ score }) => score > 0)
+          .sort((left, right) => right.score - left.score || left.facility.name.localeCompare(right.facility.name))
+          .slice(0, RELEVANT_FACILITY_COUNT)
+          .map(({ facility }) => facility.unique_id)
+      ),
+    [baseFacilities]
+  );
+
+  const facilities = useMemo(() => {
+    if (capabilityFilters.length === 0) return baseFacilities;
+    return baseFacilities.slice().sort((left, right) => {
+      const relevantDiff = Number(relevantFacilityIds.has(right.unique_id)) - Number(relevantFacilityIds.has(left.unique_id));
+      if (relevantDiff !== 0) return relevantDiff;
+      return facilityRelevanceScore(right) - facilityRelevanceScore(left) || left.name.localeCompare(right.name);
+    });
+  }, [baseFacilities, capabilityFilters.length, relevantFacilityIds]);
+
   useEffect(() => {
     if (!facilities.length) {
       setSelectedFacilityId(null);
@@ -515,7 +494,6 @@ function App() {
   }, [facilities, selectedFacilityId]);
 
   const selectedFacility = facilities.find((facility) => facility.unique_id === selectedFacilityId) || null;
-  const selectedSavedRating = selectedFacility ? savedRatings[selectedFacility.unique_id] : null;
   const showDebugStatus = debugStatus?.show_debug_status === true;
   const showDebugOnEmpty = showDebugStatus && debugStatus?.show_debug_on_empty === true;
   const selectedRows = useMemo(() => {
@@ -567,79 +545,17 @@ function App() {
   function resetFilters() {
     setSearch("");
     setStateFilter("all");
-    setCapabilityFilter("all");
-    setSignalFilter("all");
+    setCapabilityFilters([]);
     setSelectedCapability("icu");
     setToastMessage("Filters reset");
     setToast(true);
     window.setTimeout(() => setToast(false), 1500);
   }
 
-  function openRatingForm() {
-    if (!selectedFacility) return;
-    const saved = savedRatings[selectedFacility.unique_id];
-    if (saved) {
-      setRatingForm({
-        reviewer: saved.reviewer,
-        rating: saved.rating,
-        confidence: saved.confidence,
-        notes: saved.notes
-      });
-    } else {
-      setRatingForm({
-        reviewer: "",
-        rating: "4",
-        confidence: "medium",
-        notes: ""
-      });
-    }
-    setRatingOpen(true);
-  }
-
-  function updateRatingForm(field: keyof LocationRatingForm, value: string) {
-    setRatingForm((current) => ({ ...current, [field]: value }));
-  }
-
-  function submitRating(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!selectedFacility) return;
-    console.info("[TrustLens Health] personalized_location_rating_submitted", {
-      facility: {
-        unique_id: selectedFacility.unique_id,
-        name: selectedFacility.name,
-        city: selectedFacility.city,
-        state: selectedFacility.state,
-        postcode: selectedFacility.postcode
-      },
-      rating: Number(ratingForm.rating),
-      confidence: ratingForm.confidence,
-      reviewer: ratingForm.reviewer.trim() || null,
-      notes: ratingForm.notes.trim() || null
-    });
-    const savedRating: SavedLocationRating = {
-      facilityId: selectedFacility.unique_id,
-      facilityName: selectedFacility.name,
-      reviewer: ratingForm.reviewer.trim(),
-      rating: ratingForm.rating,
-      confidence: ratingForm.confidence,
-      notes: ratingForm.notes.trim(),
-      submittedAt: new Date().toISOString()
-    };
-    setSavedRatings((current) => {
-      const next = { ...current, [selectedFacility.unique_id]: savedRating };
-      localStorage.setItem(RATING_STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
-    setRatingOpen(false);
-    setRatingForm({
-      reviewer: "",
-      rating: "4",
-      confidence: "medium",
-      notes: ""
-    });
-    setToastMessage("Personalized rating submitted");
-    setToast(true);
-    window.setTimeout(() => setToast(false), 1500);
+  function toggleCapabilityFilter(capability: string) {
+    setCapabilityFilters((current) =>
+      current.includes(capability) ? current.filter((item) => item !== capability) : [...current, capability]
+    );
   }
 
   return (
@@ -697,24 +613,23 @@ function App() {
           </select>
         </div>
         <div className="field">
-          <label htmlFor="capabilityFilter">Capability</label>
-          <select id="capabilityFilter" value={capabilityFilter} onChange={(event) => setCapabilityFilter(event.target.value)}>
-            <option value="all">All capabilities</option>
-            {CAPABILITIES.map((capability) => (
-              <option key={capability} value={capability}>
-                {capability.toUpperCase()}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="field">
-          <label htmlFor="signalFilter">Signal</label>
-          <select id="signalFilter" value={signalFilter} onChange={(event) => setSignalFilter(event.target.value)}>
-            <option value="all">All signals</option>
-            <option value="strong evidence">Strong</option>
-            <option value="partial evidence">Partial</option>
-            <option value="weak evidence">Weak</option>
-          </select>
+          <label>Capability</label>
+          <div className="capability-filter" aria-label="Capability filters">
+            {CAPABILITIES.map((capability) => {
+              const selected = capabilityFilters.includes(capability);
+              return (
+                <button
+                  className={`filter-chip ${selected ? "active" : ""}`}
+                  type="button"
+                  aria-pressed={selected}
+                  key={capability}
+                  onClick={() => toggleCapabilityFilter(capability)}
+                >
+                  {capability.toUpperCase()}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </section>
 
@@ -754,14 +669,23 @@ function App() {
             )}
             {facilities.map((facility) => {
               const visibleRows = facility.rows.slice(0, 3);
+              const relevant = relevantFacilityIds.has(facility.unique_id);
+              const starTitle = capabilityFilters.length > 0 ? "Most relevant for selected capabilities" : "Most relevant hospital";
               return (
                 <button
-                  className={`facility-row ${facility.unique_id === selectedFacilityId ? "active" : ""}`}
+                  className={`facility-row ${facility.unique_id === selectedFacilityId ? "active" : ""} ${relevant ? "relevant" : ""}`}
                   type="button"
                   key={facility.unique_id}
                   onClick={() => setSelectedFacilityId(facility.unique_id)}
                 >
-                  <strong>{facility.name}</strong>
+                  <span className="facility-name-line">
+                    <strong>{facility.name}</strong>
+                    {relevant && (
+                      <span className="facility-star" title={starTitle}>
+                        <StarIcon />
+                      </span>
+                    )}
+                  </span>
                   <span className="muted">
                     {[facility.city, facility.state, facility.organization_type].filter(Boolean).join(" | ") || "Unknown location"}
                   </span>
@@ -783,16 +707,6 @@ function App() {
                   ? [selectedFacility.city, selectedFacility.state, selectedFacility.postcode, selectedFacility.organization_type].filter(Boolean).join(" | ")
                   : "Evidence matrix will appear here."}
               </p>
-            </div>
-            <div className="facility-actions">
-              <button className="primary-button" type="button" onClick={openRatingForm} disabled={!selectedFacility}>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path d="M4 5h16M4 12h10M4 19h7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                  <path d="M17 14l2 2 4-5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                Review flagged
-              </button>
-              {selectedSavedRating && <span className="saved-rating">Rating {selectedSavedRating.rating} / 5</span>}
             </div>
           </div>
 
@@ -881,73 +795,6 @@ function App() {
           </section>
         </section>
       </main>
-      )}
-      {ratingOpen && selectedFacility && (
-        <div className="modal-backdrop" role="presentation" onMouseDown={() => setRatingOpen(false)}>
-          <div className="modal" role="dialog" aria-modal="true" aria-labelledby="ratingModalTitle" onMouseDown={(event) => event.stopPropagation()}>
-            <div className="modal-head">
-              <div>
-                <div className="eyebrow">Personalized rating</div>
-                <h3 id="ratingModalTitle">{selectedFacility.name}</h3>
-                <p>{[selectedFacility.city, selectedFacility.state, selectedFacility.postcode].filter(Boolean).join(" | ") || "Location details unavailable"}</p>
-              </div>
-              <button className="icon-button" type="button" title="Close rating form" aria-label="Close rating form" onClick={() => setRatingOpen(false)}>
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path d="M6 6l12 12M18 6 6 18" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                </svg>
-              </button>
-            </div>
-            <form className="rating-form" onSubmit={submitRating}>
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="ratingReviewer">Reviewer</label>
-                  <input
-                    id="ratingReviewer"
-                    value={ratingForm.reviewer}
-                    onChange={(event) => updateRatingForm("reviewer", event.target.value)}
-                    placeholder="Optional"
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="ratingScore">Rating</label>
-                  <select id="ratingScore" value={ratingForm.rating} onChange={(event) => updateRatingForm("rating", event.target.value)}>
-                    <option value="5">5 - Excellent</option>
-                    <option value="4">4 - Strong</option>
-                    <option value="3">3 - Moderate</option>
-                    <option value="2">2 - Limited</option>
-                    <option value="1">1 - Poor</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label htmlFor="ratingConfidence">Confidence</label>
-                  <select id="ratingConfidence" value={ratingForm.confidence} onChange={(event) => updateRatingForm("confidence", event.target.value)}>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
-                    <option value="low">Low</option>
-                  </select>
-                </div>
-                <div className="field field-wide">
-                  <label htmlFor="ratingNotes">Notes</label>
-                  <textarea
-                    id="ratingNotes"
-                    value={ratingForm.notes}
-                    onChange={(event) => updateRatingForm("notes", event.target.value)}
-                    rows={5}
-                    placeholder="Add local context, visit notes, or known service details"
-                  />
-                </div>
-              </div>
-              <div className="modal-actions">
-                <button className="secondary-button" type="button" onClick={() => setRatingOpen(false)}>
-                  Cancel
-                </button>
-                <button className="primary-button" type="submit">
-                  Submit rating
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
       )}
       <div className={`toast ${toast ? "show" : ""}`} role="status" aria-live="polite">
         {toastMessage}
