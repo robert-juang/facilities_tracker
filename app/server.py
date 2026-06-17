@@ -28,6 +28,7 @@ from facilities_tracker.capabilities import (  # noqa: E402
     MAX_FACILITY_NAME_LENGTH,
     MAX_SCORE,
     capped_score,
+    dedupe_matched_text,
     find_evidence,
     is_valid_facility_name,
     trust_signal,
@@ -141,6 +142,7 @@ EVIDENCE_COLUMNS = [
     "match_strength",
     "evidence_reason",
     "relevant_evidence_items",
+    "relevant_evidence_labels",
     "relevant_evidence_source",
     "score",
 ]
@@ -1137,7 +1139,7 @@ def _local_chat_answer(context_items: list[dict[str, Any]]) -> str:
             f"with score {item['score']}/{MAX_SCORE}. {evidence or 'No matched evidence text is available.'}"
         )
     lines.append("I only used the loaded facility result rows and evidence snippets.")
-    return _word_limited("\n".join(lines), 100)
+    return _word_limited("\n".join(lines), 50)
 
 
 def _databricks_chat_answer(question: str, context_text: str) -> str | None:
@@ -1147,7 +1149,8 @@ def _databricks_chat_answer(question: str, context_text: str) -> str | None:
     prompt = (
         "You are TrustLens Health's dashboard assistant. Answer the user using only the provided "
         "facility result context. Be concise, mention facility names and signals when relevant, "
-        "and say when the loaded data is insufficient. Keep the answer under 100 words.\n\n"
+        "and say when the loaded data is insufficient. Keep the answer to 50 words or fewer. "
+        "Never return more than 50 words.\n\n"
         f"Context:\n{context_text}\n\nQuestion: {question}"
     )
     sql_text = f"SELECT ai_query({_sql_string(endpoint)}, {_sql_string(prompt)}) AS answer"
@@ -1161,7 +1164,7 @@ def _databricks_chat_answer(question: str, context_text: str) -> str | None:
         return None
     answer = str(answer_df.iloc[0]["answer"] or "").strip()
     logger.info("chat_ai_query_done has_answer=%s", bool(answer))
-    return _word_limited(answer, 100) if answer else None
+    return _word_limited(answer, 50) if answer else None
 
 
 def _parse_evidence_items(value: Any, matched_text: Any, limit: int = 5) -> list[str]:
@@ -1185,11 +1188,78 @@ def _parse_evidence_items(value: Any, matched_text: Any, limit: int = 5) -> list
         key = exact.lower()
         if key in seen:
             continue
+        contained = False
+        for index, existing in enumerate(list(seen)):
+            if key in existing:
+                contained = True
+                break
+            if existing in key:
+                seen.remove(existing)
+                seen.add(key)
+                for item_index, item in enumerate(items):
+                    if item.lower() == existing:
+                        items[item_index] = exact
+                        break
+                contained = True
+                break
+        if contained:
+            continue
         seen.add(key)
         items.append(exact)
         if len(items) >= limit:
             break
     return items
+
+
+def _label_for_evidence_item(capability: str, item: str) -> str:
+    capability_label = str(capability or "evidence").upper()
+    normalized = item.lower()
+    if any(term in normalized for term in ("icu", "intensive care", "critical care", "ventilator", "ventilation")):
+        return "ICU Availability"
+    if any(term in normalized for term in ("operation theatre", "operating theatre", "operation theater", "operating room", "surgery")):
+        return "Surgical Capacity"
+    if any(term in normalized for term in ("emergency", "casualty", "ambulance", "urgent")):
+        return "Emergency Readiness"
+    if any(term in normalized for term in ("maternity", "obstetric", "delivery", "labour", "labor")):
+        return "Maternity Services"
+    if any(term in normalized for term in ("oncology", "cancer", "chemotherapy", "radiotherapy", "radiation")):
+        return "Oncology Services"
+    if any(term in normalized for term in ("nicu", "neonatal", "newborn")):
+        return "NICU Availability"
+    if "trauma" in normalized or "accident" in normalized:
+        return "Trauma Support"
+    return f"{capability_label} Evidence"
+
+
+def _parse_evidence_labels(value: Any, matched_text: Any, capability: Any, limit: int = 5) -> tuple[list[str], list[str]]:
+    text = str(matched_text or "")
+    if not text:
+        return [], []
+
+    labels: list[str] = []
+    items: list[str] = []
+    seen_items: set[str] = set()
+    raw = str(value or "")
+    for candidate in re.split(r"\s*(?:\||\n|;)\s*", raw):
+        cleaned = re.sub(r"^\s*(?:[-*]|\d+[.)])\s*", "", candidate).strip().strip("\"'")
+        if "::" in cleaned:
+            label, phrase = cleaned.split("::", 1)
+        else:
+            label, phrase = "", cleaned
+        parsed_items = _parse_evidence_items(phrase, text, limit=1)
+        if not parsed_items:
+            continue
+        item = parsed_items[0]
+        key = item.lower()
+        if key in seen_items:
+            continue
+        seen_items.add(key)
+        label = _word_limited(label, 5).strip()
+        labels.append(label or _label_for_evidence_item(str(capability or ""), item))
+        items.append(item)
+        if len(items) >= limit:
+            break
+    return items, labels
 
 
 def _fallback_relevant_evidence_items(record: dict[str, Any], limit: int = 5) -> list[str]:
@@ -1223,6 +1293,16 @@ def _fallback_relevant_evidence_items(record: dict[str, Any], limit: int = 5) ->
     return items
 
 
+def _evidence_relevance_key(row: pd.Series) -> tuple[str, str, str, str, str]:
+    return (
+        str(row.get("unique_id") or ""),
+        str(row.get("capability") or ""),
+        str(row.get("source_field") or "").strip().lower(),
+        str(row.get("match_strength") or "").strip().lower(),
+        re.sub(r"\s+", " ", str(row.get("matched_text") or "")).strip().lower(),
+    )
+
+
 def _apply_evidence_relevance(evidence_df: pd.DataFrame) -> pd.DataFrame:
     prepared = evidence_df.copy()
     if prepared.empty:
@@ -1231,23 +1311,34 @@ def _apply_evidence_relevance(evidence_df: pd.DataFrame) -> pd.DataFrame:
     for column in EVIDENCE_COLUMNS:
         if column not in prepared.columns:
             prepared[column] = None
+    prepared["matched_text"] = prepared["matched_text"].map(dedupe_matched_text)
 
     endpoint = _chat_model_endpoint()
     max_rows = int(os.environ.get("TRUST_DESK_EVIDENCE_LLM_MAX_ROWS", "20"))
     max_chars = int(os.environ.get("TRUST_DESK_EVIDENCE_LLM_TEXT_CHARS", "1600"))
     ai_items: dict[int, list[str]] = {}
+    ai_labels: dict[int, list[str]] = {}
+    ai_sources: dict[int, str] = {}
+    canonical_by_key: dict[tuple[str, str, str, str, str], int] = {}
+    duplicate_to_canonical: dict[int, int] = {}
+    for row_index, row in prepared.iterrows():
+        key = _evidence_relevance_key(row)
+        canonical_index = canonical_by_key.setdefault(key, int(row_index))
+        duplicate_to_canonical[int(row_index)] = canonical_index
 
     if endpoint:
         values: list[str] = []
         index_lookup: dict[int, int] = {}
-        for request_index, (row_index, row) in enumerate(prepared.head(max_rows).iterrows()):
+        unique_prompt_rows = prepared.loc[list(dict.fromkeys(duplicate_to_canonical.values()))].head(max_rows)
+        for request_index, (row_index, row) in enumerate(unique_prompt_rows.iterrows()):
             matched_text = str(row.get("matched_text") or "")
             if not matched_text:
                 continue
             index_lookup[request_index] = int(row_index)
             prompt = (
-                "List up to five short exact phrases copied from the matched text that are relevant evidence "
-                "that this hospital is good for the capability. Return only phrases separated by |. "
+                "List up to five relevant evidence items that show why this hospital is good for the capability. "
+                "Return only items separated by |. Each item must use this format: short label::exact phrase copied from matched text. "
+                "The label should summarize the evidence, like ICU Availability or Surgical Capacity. "
                 f"Capability: {row.get('capability')}. Source field: {row.get('source_field')}. "
                 f"Matched text: {matched_text[:max_chars]}"
             )
@@ -1270,26 +1361,34 @@ def _apply_evidence_relevance(evidence_df: pd.DataFrame) -> pd.DataFrame:
                     if row_index is None:
                         continue
                     matched_text = prepared.loc[row_index, "matched_text"]
-                    items = _parse_evidence_items(record.get("relevant_evidence_items"), matched_text)
+                    capability = prepared.loc[row_index, "capability"]
+                    items, labels = _parse_evidence_labels(record.get("relevant_evidence_items"), matched_text, capability)
                     if items:
                         ai_items[row_index] = items
+                        ai_labels[row_index] = labels
+                        ai_sources[row_index] = "databricks_ai"
                 logger.info("evidence_relevance_ai_query_done rows=%s hits=%s", len(values), len(ai_items))
             except Exception:
                 logger.exception("evidence_relevance_ai_query_failed endpoint=%s", endpoint)
 
     relevant_items: list[list[str]] = []
+    relevant_labels: list[list[str]] = []
     relevant_sources: list[str] = []
     for row_index, row in prepared.iterrows():
-        items = ai_items.get(int(row_index))
+        canonical_index = duplicate_to_canonical.get(int(row_index), int(row_index))
+        items = ai_items.get(canonical_index)
         if items:
             relevant_items.append(items)
-            relevant_sources.append("databricks_ai")
+            relevant_labels.append(ai_labels.get(canonical_index) or [_label_for_evidence_item(str(row.get("capability") or ""), item) for item in items])
+            relevant_sources.append(ai_sources.get(canonical_index, "databricks_ai"))
             continue
         fallback = _fallback_relevant_evidence_items(row.to_dict())
         relevant_items.append(fallback)
+        relevant_labels.append([_label_for_evidence_item(str(row.get("capability") or ""), item) for item in fallback])
         relevant_sources.append("rule_terms" if fallback else "none")
 
     prepared["relevant_evidence_items"] = relevant_items
+    prepared["relevant_evidence_labels"] = relevant_labels
     prepared["relevant_evidence_source"] = relevant_sources
     return prepared
 

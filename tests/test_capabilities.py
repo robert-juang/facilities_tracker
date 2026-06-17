@@ -5,9 +5,11 @@ from facilities_tracker.capabilities import (
     TRUST_STRONG,
     TRUST_WEAK,
     capped_score,
+    dedupe_matched_text,
     find_evidence,
     is_valid_facility_name,
     trust_signal,
+    unique_items,
 )
 
 
@@ -66,3 +68,41 @@ def test_facility_name_length_validation_trims_whitespace():
     assert is_valid_facility_name("A" * 60)
     assert is_valid_facility_name(f"  {'A' * 60}  ")
     assert not is_valid_facility_name("A" * 61)
+
+
+def test_unique_items_removes_duplicate_extraction_fields():
+    assert unique_items(("equipment", "equipment", "Equipment", "specialties")) == ("equipment", "specialties")
+
+
+def test_find_evidence_deduplicates_requested_field_list():
+    record = {"equipment": "Ventilator support"}
+
+    evidence = find_evidence(record, fields=("equipment", "equipment", "Equipment"))
+
+    assert len([item for item in evidence if item["capability"] == "icu"]) == 1
+
+
+def test_dedupe_matched_text_removes_repeated_list_entities():
+    text = '["internalMedicine", "internalMedicine", "criticalCareMedicine", "internalMedicine"]'
+
+    assert dedupe_matched_text(text) == "internalMedicine, criticalCareMedicine"
+
+
+def test_find_evidence_uses_deduped_matched_text():
+    record = {"specialties": '["internalMedicine", "internalMedicine", "criticalCareMedicine", "criticalCareMedicine"]'}
+
+    evidence = _by_capability(record, "icu")
+
+    assert evidence
+    assert evidence[0]["matched_text"].count("internalMedicine") == 1
+    assert evidence[0]["matched_text"].count("criticalCareMedicine") == 1
+
+
+def test_url_fields_are_not_used_for_evidence_extraction():
+    record = {
+        "websites": "https://example.org/icu",
+        "officialWebsite": "https://example.org/oncology",
+        "source_urls": "https://example.org/trauma",
+    }
+
+    assert find_evidence(record) == []

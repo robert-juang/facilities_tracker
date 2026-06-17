@@ -338,6 +338,11 @@ option {
   min-height: 40px;
 }
 
+.filter-chip-wrap {
+  display: inline-flex;
+  position: relative;
+}
+
 .filter-chip {
   align-items: center;
   background: var(--button-bg);
@@ -362,6 +367,56 @@ option {
   background: var(--accent-bg);
   border-color: var(--accent);
   color: var(--text);
+}
+
+.capability-tooltip {
+  align-items: flex-start;
+  background: var(--text);
+  border-radius: 8px;
+  bottom: calc(100% + 8px);
+  box-shadow: var(--shadow);
+  color: var(--bg);
+  display: inline-flex;
+  font-size: 12px;
+  font-weight: 650;
+  gap: 7px;
+  left: 50%;
+  line-height: 1.35;
+  max-width: 260px;
+  opacity: 0;
+  padding: 8px 10px;
+  pointer-events: none;
+  position: absolute;
+  text-align: left;
+  transform: translateX(-50%) translateY(4px);
+  transition: opacity 140ms ease, transform 140ms ease;
+  visibility: hidden;
+  width: max-content;
+  z-index: 40;
+}
+
+.capability-tooltip-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  margin-top: 1px;
+  opacity: 0.86;
+}
+
+.capability-tooltip::after {
+  border: 6px solid transparent;
+  border-top-color: var(--text);
+  content: "";
+  left: 50%;
+  position: absolute;
+  top: 100%;
+  transform: translateX(-50%);
+}
+
+.filter-chip-wrap:hover .capability-tooltip,
+.filter-chip:focus-visible + .capability-tooltip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+  visibility: visible;
 }
 
 .workspace {
@@ -1054,6 +1109,28 @@ html[data-theme="dark"] .reason-chip-name {
   gap: 8px;
 }
 
+.matched-evidence-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.matched-evidence-items mark {
+  background: var(--accent-bg);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+  border-radius: 999px;
+  color: var(--accent);
+  display: inline-flex;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.2;
+  max-width: min(100%, 280px);
+  overflow: hidden;
+  padding: 7px 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .matched-evidence p {
   background: color-mix(in srgb, var(--accent-bg) 28%, var(--panel-3));
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
@@ -1063,16 +1140,18 @@ html[data-theme="dark"] .reason-chip-name {
   margin: 0;
   max-height: 150px;
   overflow: auto;
+  overflow-wrap: anywhere;
   padding: 12px;
   white-space: pre-wrap;
 }
 
-.matched-evidence mark {
+.matched-evidence p mark {
   background: color-mix(in srgb, var(--accent) 20%, var(--panel));
   border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
   border-radius: 6px;
   color: var(--accent);
   font-weight: 850;
+  overflow-wrap: anywhere;
   padding: 2px 5px;
 }
 
@@ -1136,19 +1215,41 @@ html[data-theme="dark"] .reason-chip-name {
   padding: 12px;
 }
 
-.chat-head > div {
-  display: grid;
-  gap: 3px;
+.chat-title {
+  align-items: center;
+  display: inline-flex;
+  gap: 8px;
   min-width: 0;
+}
+
+.chat-title-icon {
+  color: var(--accent);
+  display: inline-flex;
+  flex: 0 0 auto;
 }
 
 .chat-head strong {
   font-size: 14px;
 }
 
-.chat-head span {
+.chat-refresh {
+  align-items: center;
+  background: var(--button-bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
   color: var(--muted);
-  font-size: 12px;
+  display: inline-flex;
+  flex: 0 0 auto;
+  height: 34px;
+  justify-content: center;
+  padding: 0;
+  width: 34px;
+}
+
+.chat-refresh:hover {
+  background: var(--button-hover);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .chat-messages {
@@ -1320,6 +1421,7 @@ html[data-theme="dark"] .reason-chip-name {
 
   .chat-panel {
     max-height: calc(100vh - 96px);
+    min-width: 0;
     width: calc(100vw - 28px);
   }
 

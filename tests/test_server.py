@@ -100,6 +100,7 @@ def test_evidence_api_filters_by_facility_and_capability(monkeypatch):
     assert response.status_code == 200
     assert [row["capability"] for row in response.json()] == ["icu"]
     assert response.json()[0]["relevant_evidence_items"] == ["Ventilator"]
+    assert response.json()[0]["relevant_evidence_labels"] == ["ICU Availability"]
     assert response.json()[0]["relevant_evidence_source"] == "rule_terms"
 
 
@@ -125,7 +126,7 @@ def test_evidence_api_uses_databricks_model_for_relevant_items(monkeypatch):
             [
                 {
                     "request_index": 0,
-                    "relevant_evidence_items": "Ventilator support | intensive care monitors | not in source",
+                    "relevant_evidence_items": "ICU Availability::Ventilator support | Monitoring Capacity::intensive care monitors | Bad::not in source",
                 }
             ]
         )
@@ -141,6 +142,98 @@ def test_evidence_api_uses_databricks_model_for_relevant_items(monkeypatch):
     body = response.json()[0]
     assert body["relevant_evidence_source"] == "databricks_ai"
     assert body["relevant_evidence_items"] == ["Ventilator support", "intensive care monitors"]
+    assert body["relevant_evidence_labels"] == ["ICU Availability", "Monitoring Capacity"]
+
+
+def test_evidence_item_parser_removes_duplicate_and_contained_items():
+    items = server._parse_evidence_items(
+        "Ventilator | ventilator | Ventilator support | intensive care monitors",
+        "Ventilator support and intensive care monitors",
+    )
+
+    assert items == ["Ventilator support", "intensive care monitors"]
+
+
+def test_evidence_label_parser_keeps_labels_separate_from_exact_phrases():
+    items, labels = server._parse_evidence_labels(
+        "ICU Availability::Operates 16 operation theatres",
+        "Hospital operates 16 operation theatres with advanced equipment.",
+        "icu",
+    )
+
+    assert items == ["operates 16 operation theatres"]
+    assert labels == ["ICU Availability"]
+
+
+def test_evidence_relevance_deduplicates_rows_before_llm(monkeypatch):
+    calls: list[str] = []
+    evidence_df = pd.DataFrame(
+        [
+            {
+                "unique_id": "facility-1",
+                "capability": "icu",
+                "source_field": "equipment",
+                "matched_text": "Ventilator support",
+                "match_strength": "strong",
+                "score": 3,
+            },
+            {
+                "unique_id": "facility-1",
+                "capability": "icu",
+                "source_field": "equipment",
+                "matched_text": " Ventilator   support ",
+                "match_strength": "strong",
+                "score": 3,
+            },
+        ]
+    )
+
+    def fake_query(sql_text: str) -> pd.DataFrame:
+        calls.append(sql_text)
+        values_clause = sql_text.split("SELECT * FROM VALUES", 1)[1].split(")", 1)[0]
+        assert "(0," in values_clause
+        assert "(1," not in values_clause
+        return pd.DataFrame([{"request_index": 0, "relevant_evidence_items": "ICU Availability::Ventilator support"}])
+
+    monkeypatch.setenv("TRUST_DESK_CHAT_MODEL_ENDPOINT", "databricks-meta-llama-3-3-70b-instruct")
+    monkeypatch.setattr(server, "_query", fake_query)
+
+    prepared = server._apply_evidence_relevance(evidence_df)
+
+    assert len(calls) == 1
+    assert prepared["relevant_evidence_source"].tolist() == ["databricks_ai", "databricks_ai"]
+    assert prepared["relevant_evidence_items"].tolist() == [["Ventilator support"], ["Ventilator support"]]
+    assert prepared["relevant_evidence_labels"].tolist() == [["ICU Availability"], ["ICU Availability"]]
+
+
+def test_evidence_relevance_deduplicates_entities_before_llm(monkeypatch):
+    calls: list[str] = []
+    evidence_df = pd.DataFrame(
+        [
+            {
+                "unique_id": "facility-1",
+                "capability": "icu",
+                "source_field": "specialties",
+                "matched_text": '["internalMedicine", "internalMedicine", "criticalCareMedicine", "criticalCareMedicine"]',
+                "match_strength": "strong",
+                "score": 3,
+            }
+        ]
+    )
+
+    def fake_query(sql_text: str) -> pd.DataFrame:
+        calls.append(sql_text)
+        assert sql_text.count("internalMedicine") == 1
+        assert sql_text.count("criticalCareMedicine") == 1
+        return pd.DataFrame([{"request_index": 0, "relevant_evidence_items": "ICU Availability::criticalCareMedicine"}])
+
+    monkeypatch.setenv("TRUST_DESK_CHAT_MODEL_ENDPOINT", "databricks-meta-llama-3-3-70b-instruct")
+    monkeypatch.setattr(server, "_query", fake_query)
+
+    prepared = server._apply_evidence_relevance(evidence_df)
+
+    assert len(calls) == 1
+    assert prepared.loc[0, "matched_text"] == "internalMedicine, criticalCareMedicine"
 
 
 def test_evidence_api_provides_highlight_item_when_rules_do_not_match(monkeypatch):
@@ -164,6 +257,7 @@ def test_evidence_api_provides_highlight_item_when_rules_do_not_match(monkeypatc
 
     assert response.status_code == 200
     assert response.json()[0]["relevant_evidence_items"] == ["Advanced monitoring beds are"]
+    assert response.json()[0]["relevant_evidence_labels"] == ["ICU Evidence"]
 
 
 def test_chat_api_answers_from_loaded_results(monkeypatch):
@@ -208,7 +302,7 @@ def test_chat_api_answers_from_loaded_results(monkeypatch):
     assert body["source"] == "result_summary"
     assert "City Hospital" in body["answer"]
     assert "Ventilator support" in body["answer"]
-    assert len(body["answer"].split()) <= 100
+    assert len(body["answer"].split()) <= 50
 
 
 def test_chat_api_uses_configured_databricks_model(monkeypatch):
@@ -251,9 +345,10 @@ def test_chat_api_uses_configured_databricks_model(monkeypatch):
     assert response.status_code == 200
     body = response.json()
     assert body["source"] == "databricks_ai"
-    assert len(body["answer"].split()) <= 100
+    assert len(body["answer"].split()) <= 50
     assert "ai_query" in calls[0]
     assert "databricks-meta-llama-3-3-70b-instruct" in calls[0]
+    assert "50 words" in calls[0]
 
 
 def test_trust_api_includes_evidence_search_text(monkeypatch):

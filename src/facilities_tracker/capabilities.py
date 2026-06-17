@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import ast
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,9 +27,6 @@ EVIDENCE_FIELDS = (
     "facilityTypeId",
     "organization_type",
     "name",
-    "websites",
-    "officialWebsite",
-    "source_urls",
 )
 
 
@@ -111,11 +109,54 @@ def capped_score(evidence: list[dict[str, Any]]) -> int:
     return min(MAX_SCORE, sum(int(item.get("score", 0)) for item in evidence))
 
 
+def unique_items(values: tuple[str, ...]) -> tuple[str, ...]:
+    seen: set[str] = set()
+    unique: list[str] = []
+    for value in values:
+        key = normalize_text(value)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(value)
+    return tuple(unique)
+
+
+def dedupe_matched_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (list, tuple, set)):
+        candidates = [str(item).strip() for item in value]
+    else:
+        raw = str(value).strip()
+        candidates = []
+        if raw.startswith("[") and raw.endswith("]"):
+            try:
+                parsed = ast.literal_eval(raw)
+            except (SyntaxError, ValueError):
+                parsed = None
+            if isinstance(parsed, (list, tuple, set)):
+                candidates = [str(item).strip() for item in parsed]
+        if not candidates:
+            candidates = [part.strip().strip("\"'") for part in re.split(r"\s*(?:,|\||;)\s*", raw)]
+
+    seen: set[str] = set()
+    unique: list[str] = []
+    for item in candidates:
+        if not item:
+            continue
+        key = normalize_text(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return ", ".join(unique) if len(unique) > 1 else (unique[0] if unique else str(value).strip())
+
+
 def find_evidence(record: dict[str, Any], fields: tuple[str, ...] = EVIDENCE_FIELDS) -> list[dict[str, Any]]:
     evidence: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
 
-    for field_name in fields:
+    for field_name in unique_items(fields):
         text = normalize_text(record.get(field_name))
         if not text:
             continue
@@ -131,7 +172,7 @@ def find_evidence(record: dict[str, Any], fields: tuple[str, ...] = EVIDENCE_FIE
                 {
                     "capability": rule.capability,
                     "source_field": field_name,
-                    "matched_text": str(record.get(field_name))[:500],
+                    "matched_text": dedupe_matched_text(record.get(field_name))[:500],
                     "match_strength": strength,
                     "evidence_reason": rule.reason,
                     "score": evidence_score(strength),

@@ -3,6 +3,14 @@ import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode 
 const MAX_SCORE = 6;
 const GOOD_SCORE_THRESHOLD = 5;
 const CAPABILITIES = ["icu", "maternity", "emergency", "oncology", "trauma", "nicu"];
+const CAPABILITY_DESCRIPTIONS: Record<string, string> = {
+  icu: "Intensive care services for critically ill patients who need close monitoring or life support.",
+  maternity: "Pregnancy, labor, delivery, and postpartum care for mothers and newborns.",
+  emergency: "Urgent care for acute illness, injury, or time-sensitive medical needs.",
+  oncology: "Cancer-related diagnosis, treatment, or specialty care services.",
+  trauma: "Care for serious injuries that may require rapid stabilization or surgery.",
+  nicu: "Neonatal intensive care for premature or critically ill newborns."
+};
 const RELEVANT_FACILITY_COUNT = 3;
 const SIGNAL_ORDER: Record<string, number> = {
   "strong evidence": 0,
@@ -54,6 +62,7 @@ type EvidenceRow = {
   match_strength: string | null;
   evidence_reason: string | null;
   relevant_evidence_items: string[] | string | null;
+  relevant_evidence_labels: string[] | string | null;
   relevant_evidence_source: string | null;
   score: number;
 };
@@ -68,6 +77,10 @@ type ChatResponse = {
   answer: string;
   source: string;
   context_count: number;
+};
+const INITIAL_CHAT_MESSAGE: ChatMessage = {
+  role: "assistant",
+  content: "Hi! How may I help you today?"
 };
 
 type ApiStatus = {
@@ -140,6 +153,10 @@ function signalLabel(signal: string): string {
   return SIGNAL_LABEL[signal] || "Weak";
 }
 
+function capabilityDescription(capability: string): string {
+  return CAPABILITY_DESCRIPTIONS[capability] || "Hospital capability identified from available evidence.";
+}
+
 function formatReasonColumn(column: string): string {
   return column
     .replace(/([a-z])([A-Z])/g, "$1 $2")
@@ -192,13 +209,34 @@ function evidenceKey(row: EvidenceRow, index: number): string {
   return `${row.source_field || "unknown"}-${row.match_strength || "match"}-${row.evidence_reason || "reason"}-${index}`;
 }
 
+function compactEvidenceItem(item: string): string {
+  const maxWords = 8;
+  const maxCharacters = 96;
+  const cleaned = item.replace(/\s+/g, " ").trim();
+  const words = cleaned.split(/\s+/);
+  const wordLimited = words.length > maxWords ? words.slice(0, maxWords).join(" ") : cleaned;
+  return wordLimited.length > maxCharacters ? wordLimited.slice(0, maxCharacters).trim() : wordLimited;
+}
+
 function parseRelevantEvidenceItems(row: EvidenceRow): string[] {
   const raw = row.relevant_evidence_items;
-  if (Array.isArray(raw)) return raw.map((item) => String(item).trim()).filter(Boolean);
-  return String(raw || "")
-    .split("|")
-    .map((item) => item.trim())
-    .filter(Boolean);
+  const items = Array.isArray(raw) ? raw : String(raw || "").split("|");
+  const seen = new Set<string>();
+  const compacted: string[] = [];
+  for (const item of items) {
+    const compact = compactEvidenceItem(String(item));
+    const key = compact.toLowerCase();
+    if (!compact || seen.has(key)) continue;
+    seen.add(key);
+    compacted.push(compact);
+  }
+  return compacted;
+}
+
+function parseRelevantEvidenceLabels(row: EvidenceRow, items: string[]): string[] {
+  const raw = row.relevant_evidence_labels;
+  const labels = Array.isArray(raw) ? raw : String(raw || "").split("|");
+  return items.map((item, index) => compactEvidenceItem(String(labels[index] || item)));
 }
 
 function firstHighlightFallback(text: string): string {
@@ -526,7 +564,11 @@ function EvidenceLoadingState() {
 
 function CapabilitySignalBadge({ row }: { row: TrustRow }) {
   const signal = displayTrustSignal(row);
-  return <span className={`signal ${signalClass(signal)}`}>{row.capability.toUpperCase()}</span>;
+  return (
+    <span className={`signal ${signalClass(signal)}`} title={capabilityDescription(row.capability)}>
+      {row.capability.toUpperCase()}
+    </span>
+  );
 }
 
 function EvidenceDropdowns({ rows }: { rows: EvidenceRow[] }) {
@@ -534,6 +576,7 @@ function EvidenceDropdowns({ rows }: { rows: EvidenceRow[] }) {
     <div className="evidence-dropdowns">
       {rows.map((row, index) => {
         const relevantItems = parseRelevantEvidenceItems(row);
+        const relevantLabels = parseRelevantEvidenceLabels(row, relevantItems);
         const excerpt = evidenceExcerpt(row.matched_text, relevantItems);
         return (
         <details className="evidence-dropdown" key={evidenceKey(row, index)} open={index === 0}>
@@ -551,6 +594,13 @@ function EvidenceDropdowns({ rows }: { rows: EvidenceRow[] }) {
           <div className="evidence-dropdown-body">
             <div className="matched-evidence">
               <span>Matched</span>
+              {relevantItems.length > 0 && (
+                <div className="matched-evidence-items" aria-label="Relevant evidence">
+                  {relevantLabels.map((label, labelIndex) => (
+                    <mark key={`${label}-${labelIndex}`} title={relevantItems[labelIndex] || label}>{label}</mark>
+                  ))}
+                </div>
+              )}
               <p>{highlightedEvidenceText(excerpt.text, excerpt.highlights)}</p>
             </div>
           </div>
@@ -622,12 +672,7 @@ function App() {
   const [chatOpen, setChatOpen] = useState(false);
   const [chatInput, setChatInput] = useState("");
   const [chatLoading, setChatLoading] = useState(false);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
-    {
-      role: "assistant",
-      content: "Ask me about the loaded hospital results, evidence, signals, scores, or capabilities."
-    }
-  ]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([INITIAL_CHAT_MESSAGE]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -889,6 +934,12 @@ function App() {
       .finally(() => setChatLoading(false));
   }
 
+  function resetChat() {
+    setChatInput("");
+    setChatLoading(false);
+    setChatMessages([INITIAL_CHAT_MESSAGE]);
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -951,15 +1002,27 @@ function App() {
             {CAPABILITIES.map((capability) => {
               const selected = capabilityFilters.includes(capability);
               return (
-                <button
-                  className={`filter-chip ${selected ? "active" : ""}`}
-                  type="button"
-                  aria-pressed={selected}
-                  key={capability}
-                  onClick={() => toggleCapabilityFilter(capability)}
-                >
-                  {capability.toUpperCase()}
-                </button>
+                <span className="filter-chip-wrap" key={capability}>
+                  <button
+                    className={`filter-chip ${selected ? "active" : ""}`}
+                    type="button"
+                    aria-pressed={selected}
+                    aria-describedby={`capability-tip-${capability}`}
+                    aria-label={`${capability.toUpperCase()}: ${capabilityDescription(capability)}`}
+                    onClick={() => toggleCapabilityFilter(capability)}
+                  >
+                    {capability.toUpperCase()}
+                  </button>
+                  <span className="capability-tooltip" id={`capability-tip-${capability}`} role="tooltip">
+                    <span className="capability-tooltip-icon" aria-hidden="true">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none">
+                        <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" />
+                        <path d="M12 11v5M12 8h.01" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+                      </svg>
+                    </span>
+                    <span>{capabilityDescription(capability)}</span>
+                  </span>
+                </span>
               );
             })}
           </div>
@@ -1077,6 +1140,8 @@ function App() {
                             className="capability-toggle"
                             type="button"
                             aria-expanded={expanded}
+                            title={capabilityDescription(row.capability)}
+                            aria-label={`${row.capability.toUpperCase()}: ${capabilityDescription(row.capability)}`}
                             onClick={(event) => {
                               event.stopPropagation();
                               toggleCapabilityEvidence(row.capability);
@@ -1130,10 +1195,20 @@ function App() {
         {chatOpen && (
           <section className="chat-panel" aria-label="TrustLens Health chatbot">
             <div className="chat-head">
-              <div>
+              <div className="chat-title">
+                <span className="chat-title-icon" aria-hidden="true">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
+                    <path d="M4 5.5A3.5 3.5 0 0 1 7.5 2h9A3.5 3.5 0 0 1 20 5.5v7A3.5 3.5 0 0 1 16.5 16H12l-4.7 4.1A.8.8 0 0 1 6 19.5V16A3.5 3.5 0 0 1 4 12.8z" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" />
+                    <path d="M8 8h8M8 11h5" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
+                  </svg>
+                </span>
                 <strong>TrustLens Assistant</strong>
-                <span>Answers from loaded Databricks results</span>
               </div>
+              <button className="chat-refresh" type="button" aria-label="Clear chat history" title="Clear chat history" onClick={resetChat}>
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6M4 4v4.6h4.6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
             </div>
             <div className="chat-messages" aria-live="polite">
               {chatMessages.map((message, index) => (
